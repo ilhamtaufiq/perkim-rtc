@@ -9,8 +9,17 @@ aplikasi tambahan di perangkat pengguna.
   (`/Streaming/Channels/101`), lengkap dengan tombol layar penuh.
 - Video dikirim lewat **WebRTC** (bukan HLS), latensi di LAN umumnya di bawah
   1–2 detik.
-- Status online/offline tiap kamera, auto-reconnect, mute/unmute, indikator
-  bitrate/resolusi bila tersedia dari browser.
+- **Tata letak** Semua (otomatis memenuhi layar), 1, 4, 1+5, 9, 16; pencarian,
+  saringan status/lokasi, dan sematan kamera penting. Pilihan diingat per browser.
+- **Patroli**: ganti halaman/kamera otomatis tiap 10–60 detik.
+- **Mode dinding**: layar penuh tanpa menu untuk monitor ruang jaga; layar
+  dijaga tetap menyala bila browser mendukung.
+- **Satu kamera**: zoom digital, foto PNG bercap nama + waktu, rekam ke file
+  lokal (maks. 10 menit), suara, jendela mengambang, pilihan stream Tajam/Hemat.
+- **Riwayat gangguan**: kapan kamera putus dan berapa lama, pemberitahuan (dan
+  bunyi opsional) saat kamera offline, ekspor CSV.
+- Auto-reconnect, termasuk saat gambar beku atau go2rtc restart.
+- Pintasan keyboard: tekan `?` di dashboard.
 - Login dashboard wajib; kredensial kamera tidak pernah sampai ke browser.
 
 ## Arsitektur
@@ -144,6 +153,7 @@ Field per kamera:
 |-------------|-------------------------------------------------------------------|
 | `id`        | Unik, huruf kecil/angka/tanda hubung, mis. `cam-01`.              |
 | `name`      | Nama tampil di dashboard.                                         |
+| `group`     | Opsional, lokasi untuk pengelompokan, mis. `"Lobi"`. Maks 60 karakter. |
 | `ip`        | IP kamera di LAN.                                                 |
 | `rtspPort`  | Default `554`.                                                    |
 | `mainPath`  | Default `/Streaming/Channels/101` (stream utama).                 |
@@ -153,6 +163,10 @@ Field per kamera:
 
 Setelah mengubah file ini: `docker compose restart backend`
 (backend mendaftarkan ulang stream ke go2rtc saat start).
+
+Kamera dinyatakan offline setelah dua probe gagal berturut-turut (sekitar
+2 × `PROBE_INTERVAL_MS`). Riwayat gangguan (1000 kejadian terakhir) tersimpan
+di volume Docker `backend_data`.
 
 Catatan codec: **sub-stream sebaiknya H.264** agar WebRTC dapat diputar di
 semua browser. go2rtc tidak melakukan transcode secara default; stream
@@ -262,6 +276,8 @@ IP lain), sertifikat juga akan ditolak karena nama tidak cocok.
 
 ## Batasan & asumsi
 
+- Foto dan rekaman dibuat di browser dan masuk ke folder unduhan perangkat
+  pengguna, bukan ke server. Ini bukan pengganti NVR.
 - Aplikasi ini hanya **live view**. Playback rekaman, PTZ, dan event/alarm
   tidak termasuk; itu membutuhkan ISAPI/playback stream dan bisa menjadi
   tahap berikutnya.

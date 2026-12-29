@@ -17,6 +17,8 @@ RUN apk add --no-cache wget
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
+# Riwayat gangguan; volume baru mewarisi kepemilikan folder ini.
+RUN mkdir -p /data && chown node:node /data
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \

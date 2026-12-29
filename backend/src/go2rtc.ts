@@ -8,6 +8,22 @@ import {
 
 export type FetchFn = typeof fetch;
 
+/** Kegagalan signaling dengan penyebab yang aman ditampilkan ke operator. */
+export class SignalingError extends Error {
+  constructor(
+    message: string,
+    readonly reason: "gateway" | "auth" | "codec" | "other",
+  ) {
+    super(message);
+  }
+}
+
+function classifyFailure(body: string): SignalingError["reason"] {
+  if (/wrong user\/pass|unauthorized|\b401\b/i.test(body)) return "auth";
+  if (/codecs? not match/i.test(body)) return "codec";
+  return "other";
+}
+
 export interface Go2rtcClient {
   /** Daftarkan stream sub+main semua kamera aktif. Mengembalikan jumlah stream terdaftar. */
   registerAllCameras(): Promise<number>;
@@ -54,28 +70,38 @@ export function createGo2rtcClient(
 
     async exchangeSdp(camera, kind, offerSdp) {
       const name = streamName(camera, kind);
-      let response: Response;
-      try {
-        response = await fetchFn(
-          `${config.go2rtcUrl}/api/webrtc?src=${encodeURIComponent(name)}`,
-          {
+      const post = async (): Promise<Response> => {
+        try {
+          return await fetchFn(`${config.go2rtcUrl}/api/webrtc?src=${encodeURIComponent(name)}`, {
             method: "POST",
             headers: { "content-type": "application/sdp" },
             body: offerSdp,
             signal: AbortSignal.timeout(10_000),
-          },
-        );
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(redactSecrets(`go2rtc tidak terjangkau: ${message}`, secrets));
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new SignalingError(
+            redactSecrets(`go2rtc tidak terjangkau: ${message}`, secrets),
+            "gateway",
+          );
+        }
+      };
+
+      let response = await post();
+      if (response.status === 404) {
+        // go2rtc restart dan melupakan stream dinamis: daftarkan ulang lalu coba sekali lagi.
+        await response.body?.cancel();
+        log(`go2rtc: stream ${name} tidak dikenal, mendaftarkan ulang`);
+        await registerStream(camera, kind);
+        response = await post();
       }
       const answer = await response.text();
       if (!response.ok) {
-        throw new Error(
-          redactSecrets(
-            `go2rtc gagal membuat sesi WebRTC untuk ${name} (HTTP ${response.status})`,
-            secrets,
-          ),
+        // Isi respons hanya diklasifikasi, tidak disalin: bisa memuat URL RTSP.
+        const reason = classifyFailure(answer);
+        throw new SignalingError(
+          `go2rtc gagal membuat sesi WebRTC untuk ${name} (HTTP ${response.status}, ${reason})`,
+          reason,
         );
       }
       return answer;

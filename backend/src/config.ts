@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 export interface CameraConfig {
   id: string;
   name: string;
+  /** Opsional: lokasi/kelompok untuk filter di dashboard, mis. "Lobi". */
+  group: string | null;
   ip: string;
   /** Port RTSP, default 554. */
   rtspPort: number;
@@ -29,6 +31,8 @@ export interface AppConfig {
   cameraPassword: string;
   probeIntervalMs: number;
   probeTimeoutMs: number;
+  /** File riwayat gangguan, null = hanya di memori. */
+  eventsFile: string | null;
   cameras: CameraConfig[];
 }
 
@@ -51,6 +55,9 @@ function parseCamera(raw: unknown, index: number): CameraConfig {
 
   const name = String(c.name ?? "").trim();
   if (!name || name.length > 80) fail(`cameras[${index}].name wajib diisi (maks 80 karakter)`);
+
+  const group = String(c.group ?? "").trim();
+  if (group.length > 60) fail(`cameras[${index}].group maks 60 karakter`);
 
   const ip = String(c.ip ?? "").trim();
   // String yang seluruhnya angka+titik harus IPv4 valid (bukan hostname),
@@ -78,6 +85,7 @@ function parseCamera(raw: unknown, index: number): CameraConfig {
   const camera: CameraConfig = {
     id,
     name,
+    group: group || null,
     ip,
     rtspPort,
     mainPath,
@@ -155,6 +163,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     cameraPassword: env.CAMERA_PASSWORD ?? "",
     probeIntervalMs: envInt(env, "PROBE_INTERVAL_MS", 15_000),
     probeTimeoutMs: envInt(env, "PROBE_TIMEOUT_MS", 2_500),
+    eventsFile: env.DATA_DIR ? `${env.DATA_DIR.replace(/\/+$/, "")}/events.json` : null,
     cameras: loadCamerasFile(camerasPath),
   };
 }
