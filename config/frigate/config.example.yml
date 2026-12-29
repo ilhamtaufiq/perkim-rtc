@@ -1,0 +1,98 @@
+# Contoh konfigurasi Frigate untuk perkim-rtc.
+# Salin menjadi config/frigate/config.yml lalu sesuaikan daftar kamera.
+# Kredensial diambil dari environment container Frigate ({CAMERA_USERNAME} /
+# {CAMERA_PASSWORD} dari .env). Bila password memuat karakter khusus URL
+# (@ : / #), gunakan akun kamera khusus dengan password aman-URL atau
+# persen-encode nilainya di .env untuk Frigate.
+#
+# Deteksi: sub-stream (102) untuk detect, main stream (101) untuk record.
+# Nama kamera di sini (cam-01, cam-02, ...) samakan dengan id di
+# config/cameras.json agar event langsung terpetakan ke dashboard.
+# Bila namanya berbeda, isi FRIGATE_CAMERA_MAP di .env.
+
+mqtt:
+  enabled: true
+  host: mosquitto
+  port: 1883
+  topic_prefix: frigate
+
+# Detector bawaan Frigate. Pilihan:
+# - cpu: tanpa GPU, cukup untuk uji 1-2 kamera; 15 kamera akan berat.
+# - openvino: GPU/CPU Intel, model YOLOv8/YOLO11 (Ultralytics, lisensi AGPL
+#   untuk model/weights tertentu — periksa sebelum pemakaian komersial).
+# - tensorrt: GPU NVIDIA (mis. RTX), paling kencang; butuh image Frigate
+#   varian tensorrt dan akses GPU di host.
+# Tracking objek antar-frame ditangani Frigate (keluarga ByteTrack).
+detectors:
+  cpu:
+    type: cpu
+    num_threads: 4
+  # openvino:
+  #   type: openvino
+  #   device: GPU
+  #   model:
+  #     path: /config/model_cache/yolo11n.onnx
+  # tensorrt:
+  #   type: tensorrt
+  #   device: 0
+
+model:
+  width: 320
+  height: 320
+  input_tensor: nhwc
+  input_pixel_format: rgb
+  labelmap_path: /labelmap/coco-80.txt
+
+objects:
+  track:
+    - person
+    - car
+    - motorcycle
+    - bicycle
+
+# Rekam hanya kejadian, bukan 24 jam. Retensi klip 7 hari, snapshot 14 hari.
+# Volume frigate_media adalah volume Docker biasa di disk host; TIDAK otomatis
+# memakai disk backup1. Pindahkan/ikat folder secara sadar bila diinginkan,
+# dengan kuota dan retensi yang dihitung dari bitrate main stream.
+record:
+  enabled: true
+  retain:
+    days: 0
+    mode: motion
+  events:
+    retain:
+      default: 7
+      mode: active_objects
+snapshots:
+  enabled: true
+  retain:
+    default: 14
+
+cameras:
+  cam-01:
+    ffmpeg:
+      inputs:
+        - path: rtsp://{CAMERA_USERNAME}:{CAMERA_PASSWORD}@10.10.17.2:554/Streaming/Channels/102
+          roles: [detect]
+        - path: rtsp://{CAMERA_USERNAME}:{CAMERA_PASSWORD}@10.10.17.2:554/Streaming/Channels/101
+          roles: [record]
+    detect:
+      width: 640
+      height: 360
+      fps: 5
+    zones:
+      pintu:
+        coordinates: 0.1,0.2,0.9,0.2,0.9,0.9,0.1,0.9
+        objects: [person]
+  cam-02:
+    ffmpeg:
+      inputs:
+        - path: rtsp://{CAMERA_USERNAME}:{CAMERA_PASSWORD}@10.10.17.3:554/Streaming/Channels/102
+          roles: [detect]
+        - path: rtsp://{CAMERA_USERNAME}:{CAMERA_PASSWORD}@10.10.17.3:554/Streaming/Channels/101
+          roles: [record]
+    detect:
+      width: 640
+      height: 360
+      fps: 5
+  # Duplikat blok di atas untuk cam-03 s.d. cam-15 (10.10.17.4-.16).

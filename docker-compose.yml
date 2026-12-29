@@ -52,6 +52,15 @@ services:
       NVR_RTSP_PORT: ${NVR_RTSP_PORT:-554}
       NVR_USERNAME: ${NVR_USERNAME:-}
       NVR_PASSWORD: ${NVR_PASSWORD:-}
+      # Smart detection (opsional, mati secara default).
+      SMART_ISAPI_ENABLED: ${SMART_ISAPI_ENABLED:-}
+      SMART_ISAPI_HTTP_PORT: ${SMART_ISAPI_HTTP_PORT:-80}
+      SMART_MQTT_URL: ${SMART_MQTT_URL:-}
+      SMART_MQTT_USERNAME: ${SMART_MQTT_USERNAME:-}
+      SMART_MQTT_PASSWORD: ${SMART_MQTT_PASSWORD:-}
+      SMART_MQTT_TOPIC: ${SMART_MQTT_TOPIC:-frigate/events}
+      FRIGATE_CAMERA_MAP: ${FRIGATE_CAMERA_MAP:-}
+      SMART_EVENTS_MAX: ${SMART_EVENTS_MAX:-1000}
     volumes:
       - ./config:/config:ro
       - backend_data:/data
@@ -79,7 +88,46 @@ services:
       - caddy_data:/data
       - caddy_config:/config
 
+  # --- Smart detection (opsional): hanya jalan dengan profile "smart" ---
+  #   docker compose --profile smart up -d
+  # Deploy biasa tanpa profile tidak menjalankan keduanya.
+  mosquitto:
+    image: eclipse-mosquitto:2
+    profiles: ["smart"]
+    restart: unless-stopped
+    volumes:
+      - ./config/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+    # Tanpa ports: broker hanya untuk backend + Frigate di jaringan internal.
+
+  frigate:
+    image: ghcr.io/blakeblackshear/frigate:stable
+    profiles: ["smart"]
+    restart: unless-stopped
+    depends_on:
+      - mosquitto
+    shm_size: "256mb"
+    environment:
+      CAMERA_USERNAME: ${CAMERA_USERNAME:-}
+      CAMERA_PASSWORD: ${CAMERA_PASSWORD:-}
+      TZ: ${TZ:-Asia/Jakarta}
+    volumes:
+      # Salin config/frigate/config.example.yml menjadi config.yml dulu.
+      - ./config/frigate:/config
+      - frigate_media:/media/frigate
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: 1000000000
+    # Tanpa ports: UI/API Frigate (5000) tidak diekspos. Untuk tuning zona
+    # sesaat, tambahkan sementara "127.0.0.1:5000:5000" lalu hapus lagi;
+    # jangan publish ke LAN/internet tanpa autentikasi di depannya.
+    # GPU NVIDIA (detector tensorrt) butuh device reservation di host;
+    # tambahkan lewat override lokal, bukan di file ini.
+
 volumes:
   backend_data:
+  mosquitto_data:
+  frigate_media:
   caddy_data:
   caddy_config:

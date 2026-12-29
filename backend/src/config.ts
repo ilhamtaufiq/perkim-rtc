@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { loadInventory } from "./inventory.js";
 import type { NvrConfig } from "./nvr.js";
+import type { FrigateMqttConfig } from "./frigate.js";
 
 /** Satu kamera dari file inventaris (config/cameras.json). */
 export interface CameraConfig {
@@ -41,6 +42,12 @@ export interface AppConfig {
   adminPassword: string;
   /** null = fitur rekaman mati. */
   nvr: NvrConfig | null;
+  /** null = ingest event Frigate lewat MQTT mati. */
+  frigateMqtt: FrigateMqttConfig | null;
+  /** true = ingest smart event ISAPI per kamera aktif. */
+  smartIsapi: boolean;
+  smartIsapiHttpPort: number;
+  smartEventsMax: number;
   /** true bila daftar kamera berasal dari DATA_DIR, bukan config/cameras.json. */
   camerasManaged: boolean;
   cameras: CameraConfig[];
@@ -170,6 +177,41 @@ function loadNvr(env: NodeJS.ProcessEnv): NvrConfig | null {
   };
 }
 
+function loadFrigateMqtt(env: NodeJS.ProcessEnv): FrigateMqttConfig | null {
+  const url = env.SMART_MQTT_URL?.trim() ?? "";
+  if (!url) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    fail("SMART_MQTT_URL bukan URL yang valid");
+  }
+  if (!["mqtt:", "mqtts:", "ws:", "wss:"].includes(parsed!.protocol)) {
+    fail("SMART_MQTT_URL harus memakai mqtt://, mqtts://, ws://, atau wss://");
+  }
+  let cameraMap: Record<string, string> = {};
+  const rawMap = env.FRIGATE_CAMERA_MAP?.trim();
+  if (rawMap) {
+    try {
+      const value: unknown = JSON.parse(rawMap);
+      if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error();
+      for (const [key, val] of Object.entries(value)) {
+        if (typeof val !== "string" || !ID_PATTERN.test(val)) throw new Error();
+        cameraMap[key] = val;
+      }
+    } catch {
+      fail('FRIGATE_CAMERA_MAP harus JSON objek nama Frigate ke id kamera, mis. {"lobi":"cam-01"}');
+    }
+  }
+  return {
+    url,
+    username: env.SMART_MQTT_USERNAME ?? "",
+    password: env.SMART_MQTT_PASSWORD ?? "",
+    topic: env.SMART_MQTT_TOPIC?.trim() || "frigate/events",
+    cameraMap,
+  };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const dashboardUsername = env.DASHBOARD_USERNAME?.trim() ?? "";
   const dashboardPassword = env.DASHBOARD_PASSWORD ?? "";
@@ -209,6 +251,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     dataDir,
     adminPassword,
     nvr: loadNvr(env),
+    frigateMqtt: loadFrigateMqtt(env),
+    smartIsapi: ["1", "true", "yes"].includes((env.SMART_ISAPI_ENABLED ?? "").trim().toLowerCase()),
+    smartIsapiHttpPort: envInt(env, "SMART_ISAPI_HTTP_PORT", 80),
+    smartEventsMax: envInt(env, "SMART_EVENTS_MAX", 1000),
     cameras: inventory.cameras,
     camerasManaged: inventory.managed,
   };
@@ -245,6 +291,7 @@ export function configSecrets(config: AppConfig): string[] {
     config.dashboardPassword,
     config.adminPassword,
     config.nvr?.password ?? "",
+    config.frigateMqtt?.password ?? "",
     ...config.cameras.map((c) => c.password ?? ""),
   ].filter(Boolean);
 }

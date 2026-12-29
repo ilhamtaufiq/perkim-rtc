@@ -21,6 +21,9 @@ aplikasi tambahan di perangkat pengguna.
 - **Rekaman NVR**: pilih tanggal, geser garis waktu 24 jam, simpan foto/klip.
 - **Laporan bulanan** ketersediaan per kamera, siap cetak/PDF dan CSV.
 - **Kelola kamera** dari dashboard (tambah, ubah, urutkan, hapus) dengan password admin.
+- **Kejadian smart** (opsional, mati secara default): smart event bawaan
+  kamera lewat ISAPI dan/atau deteksi objek Frigate lewat MQTT, tampil sebagai
+  badge di tile dan panel kejadian. Lihat `docs/smart-detection.md`.
 - Auto-reconnect, termasuk saat gambar beku atau go2rtc restart.
 - Pintasan keyboard: tekan `?` di dashboard.
 - Login dashboard wajib; kredensial kamera tidak pernah sampai ke browser.
@@ -216,6 +219,15 @@ dengan dukungan hardware H.265). Bila grid hitam tetapi kamera online, cek
 pengaturan encoding sub-stream di kamera dan ubah ke H.264 (perubahan
 konfigurasi kamera dilakukan pengelola CCTV, bukan aplikasi ini).
 
+### Smart detection (opsional)
+
+Dua sumber kejadian, keduanya mati secara default dan deploy biasa tidak
+berubah: smart event kamera lewat ISAPI (`SMART_ISAPI_ENABLED=1`) dan
+deteksi objek Frigate lewat MQTT (profile Compose `smart` +
+`SMART_MQTT_URL=mqtt://mosquitto:1883`). Urutan aktivasi, kebutuhan
+CPU/GPU/disk, retensi klip, dan gerbang privasi pengenalan wajah/plat nomor
+dibahas di `docs/smart-detection.md`.
+
 ## Struktur repo
 
 ```text
@@ -223,7 +235,9 @@ konfigurasi kamera dilakukan pengelola CCTV, bukan aplikasi ini).
 ├── docker-compose.yml        # go2rtc + backend + frontend + caddy
 ├── .env.example              # contoh variabel lingkungan (salin ke .env)
 ├── config/
-│   └── cameras.example.json  # contoh inventaris 15 kamera
+│   ├── cameras.example.json  # contoh inventaris 15 kamera
+│   ├── frigate/              # contoh config Frigate (profile smart)
+│   └── mosquitto/            # config broker MQTT internal (profile smart)
 ├── backend/                  # Node + Fastify + TypeScript
 │   ├── src/                  # config, auth, go2rtc client, probe, server
 │   └── test/                 # test backend (node:test)
@@ -232,7 +246,8 @@ konfigurasi kamera dilakukan pengelola CCTV, bukan aplikasi ini).
 ├── go2rtc/                   # Dockerfile + entrypoint (config dari SERVER_IP)
 ├── caddy/Caddyfile           # HTTPS internal + reverse proxy
 ├── scripts/start.sh          # pemeriksaan awal + docker compose up
-└── docs/pengujian.md         # rencana uji manual + checklist acceptance
+├── docs/pengujian.md         # rencana uji manual + checklist acceptance
+└── docs/smart-detection.md   # aktivasi ISAPI/Frigate + gerbang privasi
 ```
 
 ## Pengembangan
