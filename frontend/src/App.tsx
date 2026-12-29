@@ -1,20 +1,47 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchCameras, fetchMe, login, logout, type Camera } from "./api";
+import {
+  ApiError,
+  fetchCameras,
+  fetchEvents,
+  fetchMe,
+  logout,
+  type Camera,
+  type CameraEvent,
+} from "./api";
+import { ActivityPanel } from "./components/ActivityPanel";
 import { CameraTile } from "./components/CameraTile";
+import { FocusView } from "./components/FocusView";
+import { Icon } from "./components/Icon";
+import { LoginForm } from "./components/LoginForm";
+import { Sidebar, type StatusFilter } from "./components/Sidebar";
+import { gridShape, LAYOUTS, tilesPerPage, type Layout } from "./lib/layout";
+import { playAlert } from "./lib/capture";
+import { usePersistentState } from "./lib/usePersistentState";
 
-type GridMode = 1 | 4 | 9 | 16;
-const GRID_MODES: GridMode[] = [1, 4, 9, 16];
+const POLL_MS = 5_000;
+const PATROL_SECONDS = [10, 20, 30, 60];
+/** Grid tetap hidup sebentar di balik mode fokus agar kembali terasa instan. */
+const GRID_KEEPALIVE_MS = 20_000;
+
+const SHORTCUTS = [
+  ["1–6", "Pilih tata letak"],
+  ["← →", "Halaman atau kamera sebelumnya/berikutnya"],
+  ["P", "Mulai atau hentikan patroli"],
+  ["W", "Mode dinding (layar penuh)"],
+  ["/", "Cari kamera"],
+  ["Esc", "Kembali ke semua kamera"],
+  ["S", "Simpan foto (satu kamera)"],
+  ["F", "Layar penuh (satu kamera)"],
+  ["M", "Suara (satu kamera)"],
+  ["+ − 0", "Zoom (satu kamera)"],
+];
+
+const cameraIdFromHash = () => /^#\/kamera\/([a-z0-9-]+)$/.exec(location.hash)?.[1] ?? null;
+const isBoolean = (v: unknown) => typeof v === "boolean";
 
 export default function App() {
   const [username, setUsername] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
-  const [cameras, setCameras] = useState<Camera[]>([]);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [gridMode, setGridMode] = useState<GridMode>(16);
-  const [page, setPage] = useState(0);
-  const [focusedId, setFocusedId] = useState<string | null>(null);
-  const [muted, setMuted] = useState(true);
-  const focusRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     fetchMe()
@@ -23,218 +50,574 @@ export default function App() {
       .finally(() => setAuthChecked(true));
   }, []);
 
-  const refreshCameras = useCallback(async () => {
+  if (!authChecked) return <div className="loading">Memuat…</div>;
+  if (!username) return <LoginForm onLoggedIn={setUsername} />;
+  return <Dashboard username={username} onSignedOut={() => setUsername(null)} />;
+}
+
+function Dashboard({ username, onSignedOut }: { username: string; onSignedOut: () => void }) {
+  const [cameras, setCameras] = useState<Camera[] | null>(null);
+  const [events, setEvents] = useState<CameraEvent[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [focusedId, setFocusedId] = useState(cameraIdFromHash);
+  const [page, setPage] = useState(0);
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState<StatusFilter>("all");
+  const [group, setGroup] = useState("");
+  const [patrol, setPatrol] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [wall, setWall] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [notices, setNotices] = useState<Array<{ id: number; text: string; alert: boolean }>>([]);
+  const [layout, setLayout] = usePersistentState<Layout>("layout", "all", (v) =>
+    LAYOUTS.some((l) => l.id === v),
+  );
+  const [pins, setPins] = usePersistentState<string[]>(
+    "pins",
+    [],
+    (v) => Array.isArray(v) && v.every((id) => typeof id === "string"),
+  );
+  const [cover, setCover] = usePersistentState("cover", false, isBoolean);
+  const [alertSound, setAlertSound] = usePersistentState("alertSound", false, isBoolean);
+  const [patrolSeconds, setPatrolSeconds] = usePersistentState("patrolSeconds", 20, (v) =>
+    PATROL_SECONDS.includes(v as number),
+  );
+  const [seenEventId, setSeenEventId] = usePersistentState("seenEvent", 0, Number.isInteger);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const helpRef = useRef<HTMLDialogElement | null>(null);
+  const noticeId = useRef(0);
+
+  const notify = useCallback((text: string, alert = false) => {
+    const id = ++noticeId.current;
+    setNotices((list) => [...list.slice(-3), { id, text, alert }]);
+    window.setTimeout(
+      () => setNotices((list) => list.filter((n) => n.id !== id)),
+      alert ? 12_000 : 3_500,
+    );
+  }, []);
+  const onNotice = useCallback((text: string) => notify(text), [notify]);
+
+  // --- Data ---
+  const signedOutRef = useRef(onSignedOut);
+  signedOutRef.current = onSignedOut;
+  const refresh = useCallback(async () => {
     try {
-      setCameras(await fetchCameras());
+      const [nextCameras, nextEvents] = await Promise.all([fetchCameras(), fetchEvents()]);
+      setCameras(nextCameras);
+      setEvents(nextEvents);
       setLoadError(null);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Gagal memuat daftar kamera.");
+      if (err instanceof ApiError && err.status === 401) signedOutRef.current();
+      else setLoadError("Server dashboard tidak menjawab. Status kamera di bawah mungkin sudah usang.");
     }
   }, []);
-
   useEffect(() => {
-    if (!username) return;
-    void refreshCameras();
-    const timer = window.setInterval(() => void refreshCameras(), 10_000);
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), POLL_MS);
     return () => window.clearInterval(timer);
-  }, [username, refreshCameras]);
+  }, [refresh]);
 
-  const pageCount = Math.max(1, Math.ceil(cameras.length / gridMode));
-  const safePage = Math.min(page, pageCount - 1);
-  const visibleCameras = useMemo(
-    () => cameras.slice(safePage * gridMode, safePage * gridMode + gridMode),
-    [cameras, safePage, gridMode],
+  // Beri tahu hanya untuk perubahan yang terjadi selama halaman terbuka.
+  const previousStatus = useRef(new Map<string, Camera["status"]>());
+  useEffect(() => {
+    if (!cameras) return;
+    let alarm = false;
+    for (const camera of cameras) {
+      const before = previousStatus.current.get(camera.id);
+      if (before === "online" && camera.status === "offline") {
+        notify(`${camera.name} offline`, true);
+        alarm = true;
+      } else if (before === "offline" && camera.status === "online") {
+        notify(`${camera.name} kembali online`);
+      }
+      previousStatus.current.set(camera.id, camera.status);
+    }
+    if (alarm && alertSound) playAlert();
+  }, [cameras, alertSound, notify]);
+
+  // --- Saringan & urutan ---
+  const all = useMemo(() => cameras ?? [], [cameras]);
+  const groups = useMemo(
+    () => [...new Set(all.map((c) => c.group).filter((g): g is string => g !== null))],
+    [all],
   );
-  const focusedCamera = cameras.find((c) => c.id === focusedId) ?? null;
-  const onlineCount = cameras.filter((c) => c.status === "online").length;
+  const scoped = useMemo(() => {
+    const text = query.trim().toLowerCase();
+    return all.filter(
+      (c) =>
+        (!group || c.group === group) &&
+        (!text || c.name.toLowerCase().includes(text) || c.ip.includes(text)),
+    );
+  }, [all, group, query]);
+  const matches: Record<StatusFilter, (c: Camera) => boolean> = {
+    all: () => true,
+    online: (c) => c.status === "online",
+    offline: (c) => c.status === "offline",
+    pinned: (c) => pins.includes(c.id),
+  };
+  const counts = {
+    all: scoped.length,
+    online: scoped.filter(matches.online).length,
+    offline: scoped.filter(matches.offline).length,
+    pinned: scoped.filter(matches.pinned).length,
+  };
+  const filtered = scoped.filter(matches[status]);
+  const ordered = [
+    ...filtered.filter((c) => pins.includes(c.id)),
+    ...filtered.filter((c) => !pins.includes(c.id)),
+  ];
 
-  if (!authChecked) {
-    return <div className="center-note">Memuat…</div>;
-  }
-  if (!username) {
-    return <LoginForm onLoggedIn={setUsername} />;
-  }
+  const togglePin = (id: string) =>
+    setPins(pins.includes(id) ? pins.filter((pin) => pin !== id) : [...pins, id]);
+
+  const perPage = tilesPerPage(layout, ordered.length);
+  const pageCount = Math.max(1, Math.ceil(ordered.length / perPage));
+  const safePage = Math.min(page, pageCount - 1);
+  const shown = ordered.slice(safePage * perPage, (safePage + 1) * perPage);
+  const focused = all.find((c) => c.id === focusedId) ?? null;
+  const online = all.filter(matches.online).length;
+  const offline = all.filter(matches.offline).length;
+  // Nomor event mulai lagi dari 1 bila riwayat di server dihapus.
+  const seen = seenEventId > (events[0]?.id ?? 0) ? 0 : seenEventId;
+  const unread = events.filter((e) => e.type === "offline" && e.id > seen).length;
+
+  // --- Navigasi: kamera fokus tersimpan di URL agar tombol Back dan tautan bekerja ---
+  useEffect(() => {
+    const onHash = () => setFocusedId(cameraIdFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const openCamera = useCallback((id: string | null) => {
+    location.hash = id ? `#/kamera/${id}` : "#/";
+    setListOpen(false);
+  }, []);
+
+  const step = (direction: 1 | -1, skipOffline = false) => {
+    if (focused) {
+      const pool = (ordered.length > 0 ? ordered : all).filter(
+        (c) => !skipOffline || c.status !== "offline",
+      );
+      if (pool.length === 0) return;
+      const index = pool.findIndex((c) => c.id === focused.id);
+      const next = index < 0 ? 0 : (index + direction + pool.length) % pool.length;
+      openCamera(pool[next].id);
+    } else {
+      setPage((safePage + direction + pageCount) % pageCount);
+    }
+  };
+
+  // --- Patroli: ganti halaman, atau ganti kamera bila satu halaman sudah memuat semua ---
+  const togglePatrol = () => {
+    if (!patrol && !focused && pageCount === 1) {
+      const first = ordered.find((c) => c.status !== "offline");
+      if (!first) return notify("Tidak ada kamera online untuk patroli.");
+      openCamera(first.id);
+    }
+    setPatrol(!patrol);
+  };
+  const stepRef = useRef(step);
+  stepRef.current = step;
+  useEffect(() => {
+    if (!patrol || recording) return;
+    const timer = window.setInterval(() => stepRef.current(1, true), patrolSeconds * 1000);
+    return () => window.clearInterval(timer);
+  }, [patrol, recording, patrolSeconds, focusedId, page]);
+  const leaveFocus = () => {
+    setPatrol(false);
+    openCamera(null);
+  };
+
+  // --- Mode dinding ---
+  const toggleWall = () => {
+    if (wall) {
+      setWall(false);
+      if (document.fullscreenElement) void document.exitFullscreen();
+    } else {
+      setWall(true);
+      void document.documentElement.requestFullscreen?.().catch(() => undefined);
+    }
+  };
+  useEffect(() => {
+    const onChange = () => {
+      if (!document.fullscreenElement) setWall(false);
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+  useWakeLock(wall || patrol);
+
+  // --- Pintasan keyboard ---
+  const onKeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  onKeyRef.current = (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if ((event.target as HTMLElement).closest("input, select, dialog")) {
+      if (event.key === "Escape") (event.target as HTMLElement).blur();
+      return;
+    }
+    const preset = LAYOUTS[Number(event.key) - 1];
+    if (preset && !focused) {
+      setLayout(preset.id);
+      setPage(0);
+    } else if (event.key === "ArrowRight") step(1);
+    else if (event.key === "ArrowLeft") step(-1);
+    else if (event.key === "Escape") {
+      if (wall) toggleWall();
+      else if (activityOpen) setActivityOpen(false);
+      else if (focused) leaveFocus();
+    } else if (event.key === "/") {
+      event.preventDefault();
+      setListOpen(true);
+      requestAnimationFrame(() => searchRef.current?.focus());
+    } else if (event.key === "?") helpRef.current?.showModal();
+    else if (event.key.toLowerCase() === "p") togglePatrol();
+    else if (event.key.toLowerCase() === "w") toggleWall();
+  };
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onKeyRef.current(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  const gridActive = useKeepAlive(!focused, GRID_KEEPALIVE_MS);
+  const { ref: gridRef, width, height } = useSize();
+  const shape = gridShape(layout, shown.length, width, height);
 
   return (
-    <div className="app">
+    <div className="app" data-wall={wall}>
       <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true" />
-          <div>
-            <h1>Live View CCTV</h1>
-            <p>
-              {onlineCount}/{cameras.length} kamera online
-            </p>
-          </div>
-        </div>
-        <div className="toolbar">
-          {!focusedCamera && (
-            <div className="grid-switch" role="group" aria-label="Mode grid">
-              {GRID_MODES.map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  className={gridMode === mode ? "active" : ""}
-                  onClick={() => {
-                    setGridMode(mode);
-                    setPage(0);
-                  }}
-                >
-                  {mode}
-                </button>
-              ))}
-            </div>
-          )}
-          <button type="button" onClick={() => setMuted((m) => !m)}>
-            {muted ? "Suara: Mati" : "Suara: Hidup"}
-          </button>
-          <span className="user-chip">{username}</span>
-          <button
-            type="button"
-            onClick={() => {
-              void logout().then(() => {
-                setUsername(null);
-                setCameras([]);
-                setFocusedId(null);
-              });
-            }}
-          >
-            Keluar
-          </button>
-        </div>
+        <button
+          type="button"
+          className="only-narrow"
+          aria-label="Daftar kamera"
+          aria-expanded={listOpen}
+          onClick={() => setListOpen(!listOpen)}
+        >
+          <Icon name="menu" />
+        </button>
+        <h1>Live View CCTV</h1>
+        {cameras && (
+          <p className="summary" data-bad={offline > 0}>
+            {offline > 0 ? `${offline} kamera offline` : `${online} dari ${all.length} online`}
+          </p>
+        )}
+        <Clock />
+        <button
+          type="button"
+          aria-label={`Riwayat gangguan${unread ? `, ${unread} baru` : ""}`}
+          title="Riwayat gangguan"
+          aria-expanded={activityOpen}
+          onClick={() => {
+            setActivityOpen(!activityOpen);
+            setSeenEventId(events[0]?.id ?? 0);
+          }}
+        >
+          <Icon name="bell" />
+          {unread > 0 && <span className="badge">{unread > 99 ? "99+" : unread}</span>}
+        </button>
+        <button
+          type="button"
+          className="only-wide"
+          aria-label="Pintasan keyboard"
+          title="Pintasan keyboard"
+          onClick={() => helpRef.current?.showModal()}
+        >
+          <Icon name="help" />
+        </button>
+        <button
+          type="button"
+          aria-label={`Keluar dari akun ${username}`}
+          title={`Keluar (${username})`}
+          onClick={() => void logout().then(onSignedOut)}
+        >
+          <Icon name="logout" />
+        </button>
       </header>
 
-      {loadError && <div className="banner-error">{loadError}</div>}
+      <div className="body">
+        <Sidebar
+          cameras={ordered}
+          counts={counts}
+          groups={groups}
+          query={query}
+          status={status}
+          group={group}
+          focusedId={focusedId}
+          pins={pins}
+          open={listOpen}
+          searchRef={searchRef}
+          onQuery={setQuery}
+          onStatus={setStatus}
+          onGroup={setGroup}
+          onSelect={openCamera}
+        />
+        {listOpen && <div className="scrim" onClick={() => setListOpen(false)} />}
 
-      {focusedCamera ? (
-        <main className="focus-wrap">
-          <div className="focus-head">
-            <button type="button" onClick={() => setFocusedId(null)}>
-              ← Kembali ke grid
-            </button>
-            <span>
-              {focusedCamera.name} · {focusedCamera.ip} · stream utama
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                void focusRef.current?.requestFullscreen?.().catch(() => undefined);
-              }}
-            >
-              Layar penuh
-            </button>
-          </div>
-          <div ref={focusRef} className="focus-stage">
-            <CameraTile
-              key={focusedCamera.id}
-              camera={focusedCamera}
-              stream="main"
-              muted={muted}
-              focused
-            />
-          </div>
-        </main>
-      ) : (
         <main>
-          <div
-            className="grid"
-            style={{
-              gridTemplateColumns: `repeat(${Math.ceil(Math.sqrt(gridMode))}, minmax(0, 1fr))`,
-            }}
-          >
-            {visibleCameras.map((camera) => (
-              <CameraTile
-                key={camera.id}
-                camera={camera}
-                stream={gridMode === 1 ? "main" : "sub"}
-                muted={muted}
-                onSelect={(selected) => setFocusedId(selected.id)}
-              />
-            ))}
-            {visibleCameras.length === 0 && !loadError && (
-              <div className="center-note">Belum ada kamera pada konfigurasi.</div>
-            )}
-          </div>
-          {pageCount > 1 && (
-            <div className="pager">
-              <button
-                type="button"
-                disabled={safePage === 0}
-                onClick={() => setPage(safePage - 1)}
-              >
-                ← Sebelumnya
-              </button>
-              <span>
-                Halaman {safePage + 1} dari {pageCount}
-              </span>
-              <button
-                type="button"
-                disabled={safePage >= pageCount - 1}
-                onClick={() => setPage(safePage + 1)}
-              >
-                Berikutnya →
-              </button>
+          {loadError && (
+            <div className="banner" role="alert">
+              {loadError}
             </div>
           )}
-          <p className="hint">
-            Klik kamera untuk melihat stream utama. Menambah/mengubah kamera cukup edit{" "}
-            <code>config/cameras.json</code> di server lalu jalankan ulang backend.
-          </p>
+          <div className="wall" data-behind={focused !== null}>
+            <div className="toolbar">
+              <div className="segmented" role="group" aria-label="Tata letak">
+                {LAYOUTS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={layout === item.id}
+                    title={item.title}
+                    onClick={() => {
+                      setLayout(item.id);
+                      setPage(0);
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <button type="button" className="only-wide" aria-pressed={cover} onClick={() => setCover(!cover)}>
+                Penuhi bingkai
+              </button>
+              {pageCount > 1 && (
+                <div className="pager">
+                  <button type="button" aria-label="Halaman sebelumnya" onClick={() => step(-1)}>
+                    <Icon name="back" />
+                  </button>
+                  <span>
+                    {safePage + 1} / {pageCount}
+                  </span>
+                  <button type="button" aria-label="Halaman berikutnya" onClick={() => step(1)}>
+                    <Icon name="next" />
+                  </button>
+                </div>
+              )}
+              <span className="spacer" />
+              <PatrolControl
+                active={patrol}
+                seconds={patrolSeconds}
+                onToggle={togglePatrol}
+                onSeconds={setPatrolSeconds}
+              />
+              <button type="button" className="only-wide" onClick={toggleWall}>
+                <Icon name="expand" />
+                Mode dinding
+              </button>
+            </div>
+            <div
+              ref={gridRef}
+              className="grid"
+              data-cover={cover}
+              data-scroll={shape.scroll}
+              data-spotlight={layout === "spotlight"}
+              style={{
+                gridTemplateColumns: `repeat(${shape.columns}, minmax(0, 1fr))`,
+                gridTemplateRows: shape.scroll ? undefined : `repeat(${shape.rows}, minmax(0, 1fr))`,
+              }}
+            >
+              {shown.map((camera) => (
+                <CameraTile
+                  key={camera.id}
+                  camera={camera}
+                  stream={layout === "1" ? "main" : "sub"}
+                  active={gridActive}
+                  pinned={pins.includes(camera.id)}
+                  onSelect={() => openCamera(camera.id)}
+                  onTogglePin={() => togglePin(camera.id)}
+                  onNotice={onNotice}
+                />
+              ))}
+            </div>
+            {cameras && shown.length === 0 && (
+              <div className="nothing">
+                <p>Tidak ada kamera yang cocok dengan saringan.</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    setStatus("all");
+                    setGroup("");
+                  }}
+                >
+                  Tampilkan semua kamera
+                </button>
+              </div>
+            )}
+          </div>
+          {focused && (
+            <>
+              <FocusView
+                key={focused.id}
+                camera={focused}
+                pinned={pins.includes(focused.id)}
+                onTogglePin={() => togglePin(focused.id)}
+                onBack={leaveFocus}
+                onStep={step}
+                onNotice={onNotice}
+                onRecordingChange={setRecording}
+              />
+              {patrol && (
+                <div className="patrol-note">
+                  <PatrolControl
+                    active
+                    seconds={patrolSeconds}
+                    onToggle={togglePatrol}
+                    onSeconds={setPatrolSeconds}
+                  />
+                  {recording && <span>Patroli menunggu rekaman selesai</span>}
+                </div>
+              )}
+            </>
+          )}
         </main>
-      )}
+
+        {activityOpen && (
+          <ActivityPanel
+            events={events}
+            cameras={all}
+            alertSound={alertSound}
+            onAlertSound={setAlertSound}
+            onSelect={openCamera}
+            onClose={() => setActivityOpen(false)}
+          />
+        )}
+      </div>
+
+      <div className="notices" role="status">
+        {notices.map((notice) => (
+          <p key={notice.id} data-alert={notice.alert}>
+            {notice.text}
+          </p>
+        ))}
+      </div>
+
+      <dialog
+        ref={helpRef}
+        aria-label="Pintasan keyboard"
+        onClick={(event) => {
+          if (event.target === helpRef.current) helpRef.current?.close();
+        }}
+      >
+        <h2>Pintasan keyboard</h2>
+        <dl>
+          {SHORTCUTS.map(([key, label]) => (
+            <div key={key}>
+              <dt>{key}</dt>
+              <dd>{label}</dd>
+            </div>
+          ))}
+        </dl>
+        <form method="dialog">
+          <button type="submit">Tutup</button>
+        </form>
+      </dialog>
     </div>
   );
 }
 
-function LoginForm({ onLoggedIn }: { onLoggedIn: (username: string) => void }) {
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
+function PatrolControl(props: {
+  active: boolean;
+  seconds: number;
+  onToggle: () => void;
+  onSeconds: (value: number) => void;
+}) {
   return (
-    <div className="login-wrap">
-      <form
-        className="login-card"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setBusy(true);
-          setError(null);
-          login(username, password)
-            .then((me) => onLoggedIn(me.username))
-            .catch((err: unknown) =>
-              setError(err instanceof Error ? err.message : "Login gagal."),
-            )
-            .finally(() => setBusy(false));
-        }}
+    <div className="patrol">
+      <button
+        type="button"
+        aria-pressed={props.active}
+        title="Ganti tampilan otomatis"
+        onClick={props.onToggle}
       >
-        <span className="brand-mark brand-mark-large" aria-hidden="true" />
-        <h1>Live View CCTV</h1>
-        <p>Masuk untuk melihat kamera di jaringan kantor.</p>
-        <label>
-          Username
-          <input
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            autoComplete="username"
-            required
-          />
-        </label>
-        <label>
-          Password
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="current-password"
-            required
-          />
-        </label>
-        {error && <div className="banner-error">{error}</div>}
-        <button type="submit" className="primary" disabled={busy}>
-          {busy ? "Memeriksa…" : "Masuk"}
-        </button>
-      </form>
+        <Icon name={props.active ? "pause" : "play"} />
+        Patroli
+      </button>
+      <select
+        aria-label="Jeda patroli"
+        value={props.seconds}
+        onChange={(event) => props.onSeconds(Number(event.target.value))}
+      >
+        {PATROL_SECONDS.map((s) => (
+          <option key={s} value={s}>
+            {s} dtk
+          </option>
+        ))}
+      </select>
     </div>
   );
+}
+
+const clockTime = new Intl.DateTimeFormat("id-ID", { timeStyle: "medium" });
+const clockDate = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long" });
+
+function Clock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <time className="clock">
+      <span>{clockDate.format(now)}</span>
+      <b>{clockTime.format(now)}</b>
+    </time>
+  );
+}
+
+/** true selama `on`, lalu tetap true selama `ms` setelah `on` menjadi false. */
+function useKeepAlive(on: boolean, ms: number): boolean {
+  const [alive, setAlive] = useState(on);
+  useEffect(() => {
+    if (on) {
+      setAlive(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setAlive(false), ms);
+    return () => window.clearTimeout(timer);
+  }, [on, ms]);
+  return on || alive;
+}
+
+function useSize() {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState({ width: 1280, height: 720 });
+  useEffect(() => {
+    if (!ref.current) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      // Grid yang disembunyikan mode fokus berukuran 0; pertahankan ukuran terakhir.
+      if (width > 0) setSize({ width, height });
+    });
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+  return { ref, ...size };
+}
+
+/** Cegah layar monitor mati selama mode dinding/patroli. */
+function useWakeLock(on: boolean): void {
+  useEffect(() => {
+    if (!on || !("wakeLock" in navigator)) return;
+    let lock: WakeLockSentinel | null = null;
+    let cancelled = false;
+    const acquire = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const next = await navigator.wakeLock.request("screen");
+        if (cancelled) void next.release();
+        else lock = next;
+      } catch {
+        // Ditolak browser (mis. hemat baterai); tidak penting untuk live view.
+      }
+    };
+    void acquire();
+    // Browser melepas kunci saat tab disembunyikan.
+    document.addEventListener("visibilitychange", acquire);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", acquire);
+      void lock?.release();
+    };
+  }, [on]);
 }

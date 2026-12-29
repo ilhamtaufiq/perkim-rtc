@@ -3,10 +3,31 @@ export type CameraStatus = "online" | "offline" | "unknown";
 export interface Camera {
   id: string;
   name: string;
+  group: string | null;
   ip: string;
   status: CameraStatus;
   checkedAt: string | null;
   latencyMs: number | null;
+  /** Sejak kapan status sekarang berlaku. */
+  since: string | null;
+}
+
+export interface CameraEvent {
+  id: number;
+  cameraId: string;
+  cameraName: string;
+  type: "online" | "offline";
+  at: string;
+  downtimeSeconds: number | null;
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -17,7 +38,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const data = (await response.json().catch(() => ({}))) as { error?: string } & T;
   if (!response.ok) {
-    throw new Error(data.error ?? `Permintaan gagal (HTTP ${response.status})`);
+    throw new ApiError(data.error ?? `Permintaan gagal (HTTP ${response.status})`, response.status);
   }
   return data;
 }
@@ -40,6 +61,11 @@ export async function logout(): Promise<void> {
 export async function fetchCameras(): Promise<Camera[]> {
   const data = await requestJson<{ cameras: Camera[] }>("/api/cameras");
   return data.cameras;
+}
+
+export async function fetchEvents(): Promise<CameraEvent[]> {
+  const data = await requestJson<{ events: CameraEvent[] }>("/api/events?limit=500");
+  return data.events;
 }
 
 /**
@@ -69,7 +95,7 @@ export async function exchangeSdp(
     } catch {
       // abaikan, pakai pesan umum
     }
-    throw new Error(message);
+    throw new ApiError(message, response.status);
   }
   return text;
 }

@@ -38,13 +38,17 @@ kredensial kamera sudah diketahui dari pengelola CCTV.
 
 ### 2. Live view
 
-- [ ] Grid 16 menampilkan 15 kamera; kamera yang kredensialnya benar tampil
+- [ ] Tata letak "Semua" menampilkan 15 kamera; kamera yang kredensialnya benar tampil
       gambar dalam < 3 detik setelah halaman dibuka.
 - [ ] Latensi gambar terasa < 2 detik (mis. lambaikan tangan di depan kamera
       dan bandingkan).
-- [ ] Mode grid 1/4/9/16 berfungsi; mode 4 dan 9 menampilkan pager halaman.
+- [ ] Tata letak 1/4/1+5/9/16 berfungsi; yang tidak memuat semua kamera
+      menampilkan pager halaman.
+- [ ] Pencarian, saringan status/lokasi, dan sematan mengubah isi grid.
+- [ ] Patroli berganti halaman/kamera; mode dinding hanya menampilkan gambar.
+- [ ] Foto dan rekaman terunduh dan bisa dibuka; zoom dan geser bekerja.
 - [ ] Klik satu kamera membuka mode fokus stream utama (gambar lebih tajam
-      dari grid); tombol "Layar penuh" bekerja; "Kembali ke grid" kembali.
+      dari grid); tombol "Layar penuh" bekerja; "Semua kamera" kembali.
 - [ ] Tombol suara menghidupkan/mematikan audio (bila kamera punya audio).
 - [ ] Indikator bitrate/resolusi muncul pada tile yang live.
 - [ ] Tile yang di-scroll keluar layar berhenti memuat stream (cek tab
@@ -55,6 +59,9 @@ kredensial kamera sudah diketahui dari pengelola CCTV.
 - [ ] Cabut/matikan satu kamera (atau arahkan satu entri config ke IP yang
       tidak ada): tile-nya tampil offline, kamera lain tetap jalan, halaman
       tidak crash.
+- [ ] Gangguan itu muncul di riwayat, bertahan setelah
+      `docker compose restart backend`, dan ikut di ekspor CSV.
+- [ ] `docker compose restart go2rtc`: semua video pulih tanpa me-restart backend.
 - [ ] Nyalakan kembali kamera tersebut: status kembali online dan video
       tersambung ulang otomatis tanpa refresh halaman (maks. sekitar
       interval probe + backoff).

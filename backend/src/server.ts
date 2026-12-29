@@ -9,8 +9,16 @@ import {
   verifySessionToken,
 } from "./auth.js";
 import { redactSecrets, type AppConfig } from "./config.js";
-import type { Go2rtcClient } from "./go2rtc.js";
+import { SignalingError, type Go2rtcClient } from "./go2rtc.js";
 import { StatusMonitor } from "./probe.js";
+
+/** Pesan untuk operator; teks asli go2rtc tidak pernah diteruskan ke browser. */
+const SIGNALING_MESSAGES: Record<SignalingError["reason"], string> = {
+  gateway: "Gateway video (go2rtc) tidak menjawab. Periksa container go2rtc di server.",
+  auth: "Kamera menolak username/password. Periksa kredensial kamera di server.",
+  codec: "Format video kamera tidak didukung browser ini. Ubah encoding kamera ke H.264.",
+  other: "Stream kamera belum tersedia. Periksa status kamera lalu coba lagi.",
+};
 
 export interface ServerDeps {
   config: AppConfig;
@@ -30,6 +38,12 @@ class RateLimiter {
 
   allow(key: string, now: number = Date.now()): boolean {
     const cutoff = now - this.windowMs;
+    // Buang IP yang sudah tidak aktif agar map tidak tumbuh terus.
+    if (this.hits.size > 500) {
+      for (const [ip, times] of this.hits) {
+        if ((times.at(-1) ?? 0) <= cutoff) this.hits.delete(ip);
+      }
+    }
     const recent = (this.hits.get(key) ?? []).filter((t) => t > cutoff);
     if (recent.length >= this.maxHits) {
       this.hits.set(key, recent);
@@ -147,12 +161,31 @@ export function buildApp(deps: ServerDeps): FastifyInstance {
           return {
             id: camera.id,
             name: camera.name,
+            group: camera.group,
             ip: camera.ip,
             status: info.status,
             checkedAt: info.checkedAt,
             latencyMs: info.latencyMs,
+            since: info.since,
           };
         }),
+    };
+  });
+
+  // Riwayat gangguan, terbaru lebih dulu. Kamera nonaktif/terhapus disaring.
+  app.get<{ Querystring: { limit?: string } }>("/api/events", async (req, reply) => {
+    if (!(await requireAuth(req, reply))) return;
+    const limit = req.query.limit === undefined ? 200 : Number(req.query.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+      return reply.code(400).send({ error: "Parameter limit harus 1-1000." });
+    }
+    const names = new Map(config.cameras.filter((c) => c.enabled).map((c) => [c.id, c.name]));
+    return {
+      events: monitor.events
+        .list(1000)
+        .filter((event) => names.has(event.cameraId))
+        .slice(0, limit)
+        .map((event) => ({ ...event, cameraName: names.get(event.cameraId) })),
     };
   });
 
@@ -193,7 +226,7 @@ export function buildApp(deps: ServerDeps): FastifyInstance {
         );
         return reply
           .code(502)
-          .send({ error: "Stream kamera belum tersedia. Periksa status kamera lalu coba lagi." });
+          .send({ error: SIGNALING_MESSAGES[error instanceof SignalingError ? error.reason : "other"] });
       }
     },
   );

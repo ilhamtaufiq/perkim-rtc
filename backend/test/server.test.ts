@@ -25,6 +25,7 @@ function makeApp() {
     cameraPassword: CAMERA_PASSWORD,
     probeIntervalMs: 15_000,
     probeTimeoutMs: 100,
+    eventsFile: null,
     cameras,
   };
   const go2rtc: Go2rtcClient = {
@@ -143,5 +144,16 @@ test("healthz terbuka tanpa informasi sensitif", async () => {
   const response = await app.inject({ method: "GET", url: "/healthz" });
   assert.equal(response.statusCode, 200);
   assert.deepEqual(response.json(), { status: "ok" });
+  await app.close();
+});
+
+test("riwayat gangguan butuh login dan memvalidasi limit", async () => {
+  const app = makeApp();
+  assert.equal((await app.inject({ method: "GET", url: "/api/events" })).statusCode, 401);
+  const cookie = await loginCookie(app);
+  const ok = await app.inject({ method: "GET", url: "/api/events", headers: { cookie } });
+  assert.deepEqual(ok.json(), { events: [] });
+  const bad = await app.inject({ method: "GET", url: "/api/events?limit=0", headers: { cookie } });
+  assert.equal(bad.statusCode, 400);
   await app.close();
 });

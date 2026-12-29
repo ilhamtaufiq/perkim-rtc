@@ -1,6 +1,7 @@
 import { loadConfig } from "./config.js";
+import { EventLog } from "./events.js";
 import { createGo2rtcClient, registerWithRetry } from "./go2rtc.js";
-import { StatusMonitor } from "./probe.js";
+import { StatusMonitor, tcpProbe } from "./probe.js";
 import { buildApp } from "./server.js";
 
 async function main(): Promise<void> {
@@ -18,6 +19,8 @@ async function main(): Promise<void> {
     config.cameras,
     config.probeIntervalMs,
     config.probeTimeoutMs,
+    tcpProbe,
+    new EventLog(config.eventsFile, 1000, (m) => console.warn(m)),
   );
   const app = buildApp({ config, go2rtc, monitor });
 
