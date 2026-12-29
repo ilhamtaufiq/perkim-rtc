@@ -1,0 +1,37 @@
+# Dashboard HTTPS untuk LAN dengan CA internal Caddy.
+# Alamat situs dari env SITE_ADDRESS, mis. https://10.10.17.79
+# Sertifikat diterbitkan CA internal Caddy; tiap perangkat perlu
+# mempercayai root CA-nya sekali (lihat README) atau menerima peringatan browser.
+{
+	# Email tidak dipakai untuk CA internal; matikan telemetry admin API publik.
+	admin off
+}
+
+{$SITE_ADDRESS} {
+	tls internal
+
+	encode zstd gzip
+
+	# API + signaling WebRTC ke backend (auth sesi ditangani backend,
+	# termasuk endpoint signaling — tidak ada jalur tanpa login).
+	handle /api/* {
+		reverse_proxy backend:3000
+	}
+
+	# Sisanya: frontend statis.
+	handle {
+		reverse_proxy frontend:80
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

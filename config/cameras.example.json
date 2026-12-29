@@ -1,0 +1,140 @@
+{
+  "_catatan": "Salin file ini menjadi cameras.json lalu sesuaikan nama kamera. Kredensial kamera JANGAN ditulis di sini bila sama untuk semua kamera: isi CAMERA_USERNAME/CAMERA_PASSWORD di .env. Field username/password per kamera hanya untuk override bila ada kamera yang kredensialnya berbeda.",
+  "cameras": [
+    {
+      "id": "cam-01",
+      "name": "Kamera 01",
+      "ip": "10.10.17.2",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-02",
+      "name": "Kamera 02",
+      "ip": "10.10.17.3",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-03",
+      "name": "Kamera 03",
+      "ip": "10.10.17.4",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-04",
+      "name": "Kamera 04",
+      "ip": "10.10.17.5",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-05",
+      "name": "Kamera 05",
+      "ip": "10.10.17.6",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-06",
+      "name": "Kamera 06",
+      "ip": "10.10.17.7",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-07",
+      "name": "Kamera 07",
+      "ip": "10.10.17.8",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-08",
+      "name": "Kamera 08",
+      "ip": "10.10.17.9",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-09",
+      "name": "Kamera 09",
+      "ip": "10.10.17.10",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-10",
+      "name": "Kamera 10",
+      "ip": "10.10.17.11",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-11",
+      "name": "Kamera 11",
+      "ip": "10.10.17.12",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-12",
+      "name": "Kamera 12",
+      "ip": "10.10.17.13",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-13",
+      "name": "Kamera 13",
+      "ip": "10.10.17.14",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-14",
+      "name": "Kamera 14",
+      "ip": "10.10.17.15",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    },
+    {
+      "id": "cam-15",
+      "name": "Kamera 15",
+      "ip": "10.10.17.16",
+      "rtspPort": 554,
+      "mainPath": "/Streaming/Channels/101",
+      "subPath": "/Streaming/Channels/102",
+      "enabled": true
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+# Rahasia & konfigurasi lokal — jangan pernah di-commit
+.env
+config/cameras.json
+
+# Dependensi & hasil build
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Lain-lain
+.DS_Store
+*.log

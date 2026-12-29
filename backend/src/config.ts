@@ -1,0 +1,195 @@
+import { readFileSync } from "node:fs";
+
+/** Satu kamera dari file inventaris (config/cameras.json). */
+export interface CameraConfig {
+  id: string;
+  name: string;
+  ip: string;
+  /** Port RTSP, default 554. */
+  rtspPort: number;
+  /** Path main stream, default /Streaming/Channels/101 (Hikvision). */
+  mainPath: string;
+  /** Path sub-stream untuk grid, default /Streaming/Channels/102. */
+  subPath: string;
+  enabled: boolean;
+  /** Opsional: override kredensial global dari env untuk kamera ini saja. */
+  username?: string;
+  password?: string;
+}
+
+export interface AppConfig {
+  host: string;
+  port: number;
+  go2rtcUrl: string;
+  dashboardUsername: string;
+  dashboardPassword: string;
+  sessionSecret: string;
+  sessionTtlSeconds: number;
+  cameraUsername: string;
+  cameraPassword: string;
+  probeIntervalMs: number;
+  probeTimeoutMs: number;
+  cameras: CameraConfig[];
+}
+
+const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+// IPv4 atau hostname sederhana. Sengaja ketat: nilai ini masuk ke URL RTSP.
+const HOST_PATTERN =
+  /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$|^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+const PATH_PATTERN = /^\/[A-Za-z0-9\-._~!$&'()*+,;=:@%\/]*$/;
+
+function fail(message: string): never {
+  throw new Error(`Konfigurasi tidak valid: ${message}`);
+}
+
+function parseCamera(raw: unknown, index: number): CameraConfig {
+  if (typeof raw !== "object" || raw === null) fail(`cameras[${index}] harus objek`);
+  const c = raw as Record<string, unknown>;
+
+  const id = String(c.id ?? "");
+  if (!ID_PATTERN.test(id)) fail(`cameras[${index}].id "${id}" tidak valid (huruf kecil, angka, tanda hubung)`);
+
+  const name = String(c.name ?? "").trim();
+  if (!name || name.length > 80) fail(`cameras[${index}].name wajib diisi (maks 80 karakter)`);
+
+  const ip = String(c.ip ?? "").trim();
+  // String yang seluruhnya angka+titik harus IPv4 valid (bukan hostname),
+  // agar "10.10.17.999" tidak lolos sebagai hostname numerik.
+  const looksLikeIpv4 = /^[0-9.]+$/.test(ip);
+  const ipv4Pattern =
+    /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+  if (looksLikeIpv4 ? !ipv4Pattern.test(ip) : !HOST_PATTERN.test(ip)) {
+    fail(`cameras[${index}].ip "${ip}" bukan IPv4/hostname yang valid`);
+  }
+
+  const rtspPort = c.rtspPort === undefined ? 554 : Number(c.rtspPort);
+  if (!Number.isInteger(rtspPort) || rtspPort < 1 || rtspPort > 65535) {
+    fail(`cameras[${index}].rtspPort harus 1-65535`);
+  }
+
+  const mainPath = String(c.mainPath ?? "/Streaming/Channels/101");
+  const subPath = String(c.subPath ?? "/Streaming/Channels/102");
+  for (const [field, value] of [["mainPath", mainPath], ["subPath", subPath]] as const) {
+    if (!PATH_PATTERN.test(value) || value.includes("..")) {
+      fail(`cameras[${index}].${field} "${value}" tidak valid`);
+    }
+  }
+
+  const camera: CameraConfig = {
+    id,
+    name,
+    ip,
+    rtspPort,
+    mainPath,
+    subPath,
+    enabled: c.enabled === undefined ? true : Boolean(c.enabled),
+  };
+  if (typeof c.username === "string" && c.username) camera.username = c.username;
+  if (typeof c.password === "string" && c.password) camera.password = c.password;
+  return camera;
+}
+
+export function parseCameras(raw: unknown): CameraConfig[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : (raw as { cameras?: unknown } | null)?.cameras;
+  if (!Array.isArray(list) || list.length === 0) {
+    fail('file kamera harus berisi array atau objek {"cameras": [...]} dengan minimal 1 kamera');
+  }
+  const cameras = list.map(parseCamera);
+  const seen = new Set<string>();
+  for (const camera of cameras) {
+    if (seen.has(camera.id)) fail(`id kamera duplikat: ${camera.id}`);
+    seen.add(camera.id);
+  }
+  return cameras;
+}
+
+export function loadCamerasFile(path: string): CameraConfig[] {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    fail(`file inventaris kamera tidak bisa dibaca: ${path} (salin config/cameras.example.json menjadi config/cameras.json)`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text!);
+  } catch {
+    fail(`file inventaris kamera bukan JSON valid: ${path}`);
+  }
+  return parseCameras(parsed);
+}
+
+function envInt(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
+  const value = env[key];
+  if (value === undefined || value === "") return fallback;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) fail(`${key} harus bilangan bulat positif`);
+  return parsed;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const dashboardUsername = env.DASHBOARD_USERNAME?.trim() ?? "";
+  const dashboardPassword = env.DASHBOARD_PASSWORD ?? "";
+  if (!dashboardUsername || !dashboardPassword) {
+    fail("DASHBOARD_USERNAME dan DASHBOARD_PASSWORD wajib diisi di .env (login dashboard)");
+  }
+  if (dashboardPassword.length < 10) {
+    fail("DASHBOARD_PASSWORD minimal 10 karakter");
+  }
+
+  const camerasPath = env.CAMERAS_CONFIG ?? "/config/cameras.json";
+
+  return {
+    host: env.HOST ?? "0.0.0.0",
+    port: envInt(env, "PORT", 3000),
+    go2rtcUrl: (env.GO2RTC_URL ?? "http://go2rtc:1984").replace(/\/+$/, ""),
+    dashboardUsername,
+    dashboardPassword,
+    // Jika SESSION_SECRET kosong, turunkan dari password dashboard agar sesi
+    // tetap konsisten antar-restart. Disarankan mengisi SESSION_SECRET sendiri.
+    sessionSecret: env.SESSION_SECRET || `derived:${dashboardPassword}`,
+    sessionTtlSeconds: envInt(env, "SESSION_TTL_SECONDS", 12 * 60 * 60),
+    cameraUsername: env.CAMERA_USERNAME ?? "",
+    cameraPassword: env.CAMERA_PASSWORD ?? "",
+    probeIntervalMs: envInt(env, "PROBE_INTERVAL_MS", 15_000),
+    probeTimeoutMs: envInt(env, "PROBE_TIMEOUT_MS", 2_500),
+    cameras: loadCamerasFile(camerasPath),
+  };
+}
+
+/** Nama stream di go2rtc, mis. "cam-01-sub" / "cam-01-main". */
+export function streamName(camera: CameraConfig, kind: "sub" | "main"): string {
+  return `${camera.id}-${kind}`;
+}
+
+/**
+ * Bangun URL RTSP lengkap termasuk kredensial.
+ * PERINGATAN: hasil fungsi ini rahasia — jangan pernah di-log atau dikirim ke browser.
+ */
+export function buildRtspUrl(
+  camera: CameraConfig,
+  kind: "sub" | "main",
+  fallbackUsername: string,
+  fallbackPassword: string,
+): string {
+  const username = camera.username ?? fallbackUsername;
+  const password = camera.password ?? fallbackPassword;
+  const path = kind === "main" ? camera.mainPath : camera.subPath;
+  const auth = username
+    ? `${encodeURIComponent(username)}:${encodeURIComponent(password)}@`
+    : "";
+  return `rtsp://${auth}${camera.ip}:${camera.rtspPort}${path}`;
+}
+
+/** Samarkan kredensial pada teks apa pun sebelum masuk log/pesan error. */
+export function redactSecrets(text: string, secrets: string[]): string {
+  let result = text.replace(/(rtsp:\/\/)[^@\s/]+@/gi, "$1***:***@");
+  for (const secret of secrets) {
+    if (secret) result = result.split(secret).join("***");
+    const encoded = encodeURIComponent(secret);
+    if (encoded !== secret) result = result.split(encoded).join("***");
+  }
+  return result;
+}

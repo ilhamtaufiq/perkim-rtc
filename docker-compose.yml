@@ -1,0 +1,74 @@
+# Dashboard live-view CCTV Hikvision (15 kamera LAN kantor)
+#
+# Layanan:
+#   caddy    -> HTTPS (CA internal), satu-satunya pintu masuk dari LAN (80/443)
+#   frontend -> React statis (hanya jaringan internal Docker)
+#   backend  -> API + auth + proxy signaling (hanya jaringan internal Docker)
+#   go2rtc   -> gateway RTSP->WebRTC; media 8555 TCP+UDP dipublish ke LAN,
+#               API 1984 TIDAK dipublish (berisi URL RTSP berkredensial)
+#
+# Salin .env.example menjadi .env dan isi nilainya sebelum menjalankan.
+
+services:
+  go2rtc:
+    build: ./go2rtc
+    restart: unless-stopped
+    environment:
+      SERVER_IP: ${SERVER_IP:-10.10.17.79}
+    ports:
+      # Media WebRTC saja. Jangan tambahkan 1984/8554 di sini.
+      - "8555:8555/tcp"
+      - "8555:8555/udp"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:1984/"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      go2rtc:
+        condition: service_started
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3000"
+      GO2RTC_URL: "http://go2rtc:1984"
+      CAMERAS_CONFIG: "/config/cameras.json"
+      DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:-admin}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?DASHBOARD_PASSWORD wajib diisi di .env}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      CAMERA_USERNAME: ${CAMERA_USERNAME:-}
+      CAMERA_PASSWORD: ${CAMERA_PASSWORD:-}
+      PROBE_INTERVAL_MS: ${PROBE_INTERVAL_MS:-15000}
+    volumes:
+      - ./config:/config:ro
+    # Tidak ada port host: backend hanya diakses lewat Caddy.
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    # Tidak ada port host: frontend hanya diakses lewat Caddy.
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - frontend
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-https://10.10.17.79}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
