@@ -83,7 +83,7 @@ nano .env
 # 3. (Opsional) sesuaikan nama kamera di config/cameras.json
 
 # 4. Jalankan
-./scripts/start.sh
+sh scripts/start.sh
 #    atau manual:
 docker compose up -d --build
 
