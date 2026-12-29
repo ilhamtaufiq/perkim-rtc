@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { loadInventory } from "./inventory.js";
+import type { NvrConfig } from "./nvr.js";
 
 /** Satu kamera dari file inventaris (config/cameras.json). */
 export interface CameraConfig {
@@ -17,6 +19,8 @@ export interface CameraConfig {
   /** Opsional: override kredensial global dari env untuk kamera ini saja. */
   username?: string;
   password?: string;
+  /** Opsional: nomor channel di NVR; kosong = dicocokkan lewat IP. */
+  nvrChannel?: number;
 }
 
 export interface AppConfig {
@@ -31,8 +35,14 @@ export interface AppConfig {
   cameraPassword: string;
   probeIntervalMs: number;
   probeTimeoutMs: number;
-  /** File riwayat gangguan, null = hanya di memori. */
-  eventsFile: string | null;
+  /** Folder data persisten, null = hanya di memori dan kamera tidak bisa dikelola. */
+  dataDir: string | null;
+  /** Password untuk mengubah kamera dari dashboard; kosong = fitur mati. */
+  adminPassword: string;
+  /** null = fitur rekaman mati. */
+  nvr: NvrConfig | null;
+  /** true bila daftar kamera berasal dari DATA_DIR, bukan config/cameras.json. */
+  camerasManaged: boolean;
   cameras: CameraConfig[];
 }
 
@@ -94,6 +104,13 @@ function parseCamera(raw: unknown, index: number): CameraConfig {
   };
   if (typeof c.username === "string" && c.username) camera.username = c.username;
   if (typeof c.password === "string" && c.password) camera.password = c.password;
+  if (c.nvrChannel !== undefined && c.nvrChannel !== null) {
+    const channel = Number(c.nvrChannel);
+    if (!Number.isInteger(channel) || channel < 1 || channel > 256) {
+      fail(`cameras[${index}].nvrChannel harus 1-256`);
+    }
+    camera.nvrChannel = channel;
+  }
   return camera;
 }
 
@@ -137,6 +154,22 @@ function envInt(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   return parsed;
 }
 
+function loadNvr(env: NodeJS.ProcessEnv): NvrConfig | null {
+  const host = env.NVR_HOST?.trim() ?? "";
+  if (!host) return null;
+  if (!HOST_PATTERN.test(host)) fail("NVR_HOST bukan IPv4/hostname yang valid");
+  if (!env.NVR_USERNAME || !env.NVR_PASSWORD) {
+    fail("NVR_USERNAME dan NVR_PASSWORD wajib diisi bila NVR_HOST diisi");
+  }
+  return {
+    host,
+    httpPort: envInt(env, "NVR_HTTP_PORT", 80),
+    rtspPort: envInt(env, "NVR_RTSP_PORT", 554),
+    username: env.NVR_USERNAME,
+    password: env.NVR_PASSWORD,
+  };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const dashboardUsername = env.DASHBOARD_USERNAME?.trim() ?? "";
   const dashboardPassword = env.DASHBOARD_PASSWORD ?? "";
@@ -147,7 +180,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     fail("DASHBOARD_PASSWORD minimal 10 karakter");
   }
 
-  const camerasPath = env.CAMERAS_CONFIG ?? "/config/cameras.json";
+  const adminPassword = env.ADMIN_PASSWORD ?? "";
+  if (adminPassword && adminPassword.length < 10) fail("ADMIN_PASSWORD minimal 10 karakter");
+  if (adminPassword && adminPassword === dashboardPassword) {
+    fail("ADMIN_PASSWORD harus berbeda dari DASHBOARD_PASSWORD");
+  }
+
+  const dataDir = env.DATA_DIR ? env.DATA_DIR.replace(/\/+$/, "") : null;
+  const inventory = loadInventory(
+    env.CAMERAS_CONFIG ?? "/config/cameras.json",
+    dataDir && `${dataDir}/cameras.json`,
+  );
 
   return {
     host: env.HOST ?? "0.0.0.0",
@@ -163,8 +206,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     cameraPassword: env.CAMERA_PASSWORD ?? "",
     probeIntervalMs: envInt(env, "PROBE_INTERVAL_MS", 15_000),
     probeTimeoutMs: envInt(env, "PROBE_TIMEOUT_MS", 2_500),
-    eventsFile: env.DATA_DIR ? `${env.DATA_DIR.replace(/\/+$/, "")}/events.json` : null,
-    cameras: loadCamerasFile(camerasPath),
+    dataDir,
+    adminPassword,
+    nvr: loadNvr(env),
+    cameras: inventory.cameras,
+    camerasManaged: inventory.managed,
   };
 }
 
@@ -190,6 +236,17 @@ export function buildRtspUrl(
     ? `${encodeURIComponent(username)}:${encodeURIComponent(password)}@`
     : "";
   return `rtsp://${auth}${camera.ip}:${camera.rtspPort}${path}`;
+}
+
+/** Semua rahasia yang tidak boleh muncul di log. Dihitung ulang karena kamera bisa berubah. */
+export function configSecrets(config: AppConfig): string[] {
+  return [
+    config.cameraPassword,
+    config.dashboardPassword,
+    config.adminPassword,
+    config.nvr?.password ?? "",
+    ...config.cameras.map((c) => c.password ?? ""),
+  ].filter(Boolean);
 }
 
 /** Samarkan kredensial pada teks apa pun sebelum masuk log/pesan error. */

@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import {
   SESSION_COOKIE,
+  ADMIN_COOKIE,
   clearSessionCookieHeader,
   createSessionToken,
   parseCookies,
@@ -8,9 +9,12 @@ import {
   sessionCookieHeader,
   verifySessionToken,
 } from "./auth.js";
-import { redactSecrets, type AppConfig } from "./config.js";
+import { configSecrets, redactSecrets, type CameraConfig, type AppConfig } from "./config.js";
 import { SignalingError, type Go2rtcClient } from "./go2rtc.js";
+import { InventoryError, type Inventory } from "./inventory.js";
+import { NvrError, WALL_TIME, type NvrClient } from "./nvr.js";
 import { StatusMonitor } from "./probe.js";
+import { localDay } from "./uptime.js";
 
 /** Pesan untuk operator; teks asli go2rtc tidak pernah diteruskan ke browser. */
 const SIGNALING_MESSAGES: Record<SignalingError["reason"], string> = {
@@ -20,10 +24,21 @@ const SIGNALING_MESSAGES: Record<SignalingError["reason"], string> = {
   other: "Stream kamera belum tersedia. Periksa status kamera lalu coba lagi.",
 };
 
+const NVR_MESSAGES: Record<NvrError["reason"], string> = {
+  unreachable: "NVR tidak menjawab. Periksa apakah NVR menyala dan NVR_HOST sudah benar.",
+  auth: "NVR menolak username/password. Perbaiki di server, lalu tunggu 5 menit atau restart backend.",
+  channel: "Kamera ini tidak ditemukan di NVR. Isi nomor channel NVR di Kelola kamera.",
+  other: "NVR gagal memproses permintaan. Coba lagi sebentar.",
+};
+
+const ADMIN_TTL_SECONDS = 30 * 60;
+
 export interface ServerDeps {
   config: AppConfig;
   go2rtc: Go2rtcClient;
   monitor: StatusMonitor;
+  inventory: Inventory;
+  nvr: NvrClient | null;
   logger?: boolean;
 }
 
@@ -56,12 +71,8 @@ class RateLimiter {
 }
 
 export function buildApp(deps: ServerDeps): FastifyInstance {
-  const { config, go2rtc, monitor } = deps;
-  const secrets = [
-    config.cameraPassword,
-    config.dashboardPassword,
-    ...config.cameras.map((c) => c.password ?? ""),
-  ].filter(Boolean);
+  const { config, go2rtc, monitor, inventory, nvr } = deps;
+  const redact = (text: string) => redactSecrets(text, configSecrets(config));
 
   const app = Fastify({
     logger: deps.logger ?? true,
@@ -78,6 +89,7 @@ export function buildApp(deps: ServerDeps): FastifyInstance {
   );
 
   const loginLimiter = new RateLimiter(10, 5 * 60 * 1000);
+  const adminLimiter = new RateLimiter(10, 5 * 60 * 1000);
   const apiLimiter = new RateLimiter(600, 60 * 1000);
 
   app.addHook("onRequest", async (req, reply) => {
@@ -93,7 +105,7 @@ export function buildApp(deps: ServerDeps): FastifyInstance {
   app.setErrorHandler((error, req, reply) => {
     const status = (error as { statusCode?: number }).statusCode ?? 500;
     if (status >= 500) {
-      req.log.error(redactSecrets(String(error), secrets));
+      req.log.error(redact(String(error)));
       return reply.code(500).send({ error: "Terjadi kesalahan di server." });
     }
     return reply.code(status).send({ error: "Permintaan tidak valid." });
@@ -141,13 +153,15 @@ export function buildApp(deps: ServerDeps): FastifyInstance {
   });
 
   app.post("/api/logout", async (_req, reply) => {
-    return reply.header("set-cookie", clearSessionCookieHeader()).send({ ok: true });
+    return reply
+      .header("set-cookie", [clearSessionCookieHeader(), clearSessionCookieHeader(ADMIN_COOKIE)])
+      .send({ ok: true });
   });
 
   app.get("/api/me", async (req, reply) => {
     const user = currentUser(req);
     if (!user) return reply.code(401).send({ error: "Belum login." });
-    return { username: user };
+    return { username: user, playback: nvr !== null };
   });
 
   // Daftar kamera + status. TIDAK PERNAH menyertakan username/password/URL RTSP.
@@ -167,6 +181,7 @@ export function buildApp(deps: ServerDeps): FastifyInstance {
             checkedAt: info.checkedAt,
             latencyMs: info.latencyMs,
             since: info.since,
+            revision: inventory.revision(camera.id),
           };
         }),
     };
@@ -217,11 +232,10 @@ export function buildApp(deps: ServerDeps): FastifyInstance {
         return reply.type("application/sdp").send(answer);
       } catch (error) {
         req.log.warn(
-          redactSecrets(
+          redact(
             `signaling gagal untuk ${camera.id}/${kind}: ${
               error instanceof Error ? error.message : String(error)
             }`,
-            secrets,
           ),
         );
         return reply
@@ -230,6 +244,195 @@ export function buildApp(deps: ServerDeps): FastifyInstance {
       }
     },
   );
+
+  // --- Laporan ketersediaan ---
+
+  app.get<{ Querystring: { month?: string } }>("/api/report", async (req, reply) => {
+    if (!(await requireAuth(req, reply))) return;
+    const month = req.query.month ?? localDay(new Date()).slice(0, 7);
+    if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) {
+      return reply.code(400).send({ error: "Bulan harus berformat YYYY-MM." });
+    }
+    return monitor.uptime.report(month, config.cameras.filter((c) => c.enabled));
+  });
+
+  // --- Rekaman NVR ---
+
+  /** Kamera + klien NVR, atau null setelah mengirim respons galat. */
+  async function playbackTarget(req: FastifyRequest, reply: FastifyReply, id: string) {
+    if (!(await requireAuth(req, reply))) return null;
+    if (!nvr) {
+      await reply.code(404).send({ error: "NVR belum diatur di server (NVR_HOST)." });
+      return null;
+    }
+    const camera = config.cameras.find((c) => c.id === id && c.enabled);
+    if (!camera) {
+      await reply.code(404).send({ error: "Kamera tidak ditemukan." });
+      return null;
+    }
+    return { nvr, camera };
+  }
+
+  function sendPlaybackError(req: FastifyRequest, reply: FastifyReply, error: unknown) {
+    req.log.warn(redact(`rekaman gagal: ${error instanceof Error ? error.message : String(error)}`));
+    let message = NVR_MESSAGES.other;
+    if (error instanceof NvrError) message = NVR_MESSAGES[error.reason];
+    else if (error instanceof SignalingError) {
+      if (error.reason === "auth") message = NVR_MESSAGES.auth;
+      else if (error.reason === "other") message = "Rekaman pada waktu ini tidak bisa diputar.";
+      else message = SIGNALING_MESSAGES[error.reason];
+    }
+    return reply.code(502).send({ error: message });
+  }
+
+  app.get<{ Params: { id: string }; Querystring: { date?: string } }>(
+    "/api/cameras/:id/recordings",
+    async (req, reply) => {
+      const target = await playbackTarget(req, reply, req.params.id);
+      if (!target) return reply;
+      const date = req.query.date ?? "";
+      if (!WALL_TIME.test(`${date}T00:00:00`)) {
+        return reply.code(400).send({ error: "Tanggal harus berformat YYYY-MM-DD." });
+      }
+      try {
+        return { segments: await target.nvr.search(target.camera, date) };
+      } catch (error) {
+        return sendPlaybackError(req, reply, error);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string }; Querystring: { start?: string; end?: string } }>(
+    "/api/cameras/:id/playback",
+    async (req, reply) => {
+      const target = await playbackTarget(req, reply, req.params.id);
+      if (!target) return reply;
+      const { start = "", end = "" } = req.query;
+      if (!WALL_TIME.test(start) || !WALL_TIME.test(end) || start >= end) {
+        return reply.code(400).send({ error: "Rentang waktu rekaman tidak valid." });
+      }
+      const offer = typeof req.body === "string" ? req.body : "";
+      if (!offer.startsWith("v=0") || offer.length > 128 * 1024) {
+        return reply.code(400).send({ error: "SDP offer tidak valid." });
+      }
+      try {
+        const url = await target.nvr.playbackUrl(target.camera, start, end);
+        return reply.type("application/sdp").send(await go2rtc.exchangeOnce(url, offer));
+      } catch (error) {
+        return sendPlaybackError(req, reply, error);
+      }
+    },
+  );
+
+  // --- Kelola kamera ---
+  // Butuh password admin terpisah: orang yang bisa mengganti IP kamera bisa
+  // mengarahkan kredensial kamera ke perangkat miliknya.
+
+  const adminEnabled = config.adminPassword !== "" && inventory.writable;
+  // Password admin ikut menjadi kunci, agar pemegang password dashboard tidak
+  // bisa memalsukan token saat SESSION_SECRET diturunkan dari password itu.
+  const adminSecret = `${config.sessionSecret}:admin:${config.adminPassword}`;
+
+  const isAdmin = (req: FastifyRequest): boolean =>
+    adminEnabled &&
+    currentUser(req) !== null &&
+    verifySessionToken(parseCookies(req.headers.cookie)[ADMIN_COOKIE], adminSecret) !== null;
+
+  async function requireAdmin(req: FastifyRequest, reply: FastifyReply): Promise<boolean> {
+    if (!(await requireAuth(req, reply))) return false;
+    if (isAdmin(req)) return true;
+    await reply.code(403).send({ error: "Buka kunci dengan password admin terlebih dahulu." });
+    return false;
+  }
+
+  app.get("/api/admin", async (req, reply) => {
+    if (!(await requireAuth(req, reply))) return;
+    return { enabled: adminEnabled, unlocked: isAdmin(req) };
+  });
+
+  app.post("/api/admin/unlock", async (req, reply) => {
+    if (!(await requireAuth(req, reply))) return;
+    if (!adminEnabled) {
+      return reply.code(404).send({ error: "ADMIN_PASSWORD belum diatur di server." });
+    }
+    if (!adminLimiter.allow(req.ip)) {
+      return reply.code(429).send({ error: "Terlalu banyak percobaan. Tunggu beberapa menit." });
+    }
+    const password = (req.body as { password?: unknown } | null)?.password;
+    if (typeof password !== "string" || !safeEqual(password, config.adminPassword)) {
+      return reply.code(403).send({ error: "Password admin salah." });
+    }
+    const token = createSessionToken("admin", adminSecret, ADMIN_TTL_SECONDS);
+    return reply
+      .header("set-cookie", sessionCookieHeader(token, ADMIN_TTL_SECONDS, ADMIN_COOKIE))
+      .send({ ok: true });
+  });
+
+  app.post("/api/admin/lock", async (_req, reply) =>
+    reply.header("set-cookie", clearSessionCookieHeader(ADMIN_COOKIE)).send({ ok: true }),
+  );
+
+  /** Password tidak pernah dikirim balik; cukup ada/tidaknya. */
+  const adminView = ({ password, ...camera }: CameraConfig) => ({
+    ...camera,
+    hasPassword: password !== undefined,
+  });
+  const listForAdmin = () => ({ cameras: config.cameras.map(adminView) });
+
+  app.get("/api/admin/cameras", async (req, reply) => {
+    if (!(await requireAdmin(req, reply))) return;
+    return listForAdmin();
+  });
+
+  /** Jalankan perubahan inventaris, lalu terapkan ke monitor dan go2rtc. */
+  async function change(req: FastifyRequest, reply: FastifyReply, action: () => string | null) {
+    let id: string | null;
+    try {
+      id = action();
+    } catch (error) {
+      if (error instanceof InventoryError) return reply.code(400).send({ error: error.message });
+      req.log.error(redact(`inventaris gagal disimpan: ${String(error)}`));
+      return reply.code(500).send({ error: "Perubahan gagal disimpan di server." });
+    }
+    if (id) {
+      monitor.reset(id);
+      void monitor.probeAll();
+      try {
+        await go2rtc.syncCamera(id, inventory.find(id));
+      } catch (error) {
+        req.log.warn(redact(`sinkronisasi ${id} ke go2rtc gagal: ${(error as Error).message}`));
+        return { ...listForAdmin(), warning: "Tersimpan, tetapi gateway video belum menerima perubahan. Restart go2rtc bila gambar tidak muncul." };
+      }
+    }
+    return listForAdmin();
+  }
+
+  app.post("/api/admin/cameras", async (req, reply) => {
+    if (!(await requireAdmin(req, reply))) return;
+    const usedIds = monitor.events.list(1000).map((event) => event.cameraId);
+    return change(req, reply, () => inventory.add(req.body, usedIds).id);
+  });
+
+  app.put("/api/admin/order", async (req, reply) => {
+    if (!(await requireAdmin(req, reply))) return;
+    return change(req, reply, () => {
+      inventory.reorder((req.body as { ids?: unknown } | null)?.ids);
+      return null;
+    });
+  });
+
+  app.put<{ Params: { id: string } }>("/api/admin/cameras/:id", async (req, reply) => {
+    if (!(await requireAdmin(req, reply))) return;
+    return change(req, reply, () => inventory.update(req.params.id, req.body).id);
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/admin/cameras/:id", async (req, reply) => {
+    if (!(await requireAdmin(req, reply))) return;
+    return change(req, reply, () => {
+      inventory.remove(req.params.id);
+      return req.params.id;
+    });
+  });
 
   return app;
 }

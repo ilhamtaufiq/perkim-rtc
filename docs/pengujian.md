@@ -73,6 +73,17 @@ kredensial kamera sudah diketahui dari pengelola CCTV.
 - [ ] Restart host server: semua container naik lagi sendiri
       (`restart: unless-stopped`) dan dashboard bisa dibuka.
 
+### Rekaman, laporan, dan kelola kamera
+
+- [ ] Rekaman: tanggal hari ini menampilkan garis waktu; **jam pada gambar (OSD)
+      sama dengan jam di garis waktu**. Bila selisih 7 jam, laporkan versi firmware NVR.
+- [ ] Klik garis waktu, ±10 detik, jeda/putar, foto, dan simpan klip bekerja.
+- [ ] Semua kamera ditemukan di NVR, atau nomor channel-nya sudah diisi manual.
+- [ ] Kelola kamera menolak password dashboard dan menerima password admin.
+- [ ] Mengubah nama/IP kamera langsung berlaku tanpa restart, dan bertahan setelah
+      `docker compose restart backend`.
+- [ ] Laporan bulan berjalan terisi, dan hasil cetak PDF rapi.
+
 ### 4. Keamanan
 
 - [ ] Response `GET /api/cameras` (tab Network browser) tidak mengandung

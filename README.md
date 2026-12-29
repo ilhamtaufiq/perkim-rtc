@@ -18,6 +18,9 @@ aplikasi tambahan di perangkat pengguna.
   lokal (maks. 10 menit), suara, jendela mengambang, pilihan stream Tajam/Hemat.
 - **Riwayat gangguan**: kapan kamera putus dan berapa lama, pemberitahuan (dan
   bunyi opsional) saat kamera offline, ekspor CSV.
+- **Rekaman NVR**: pilih tanggal, geser garis waktu 24 jam, simpan foto/klip.
+- **Laporan bulanan** ketersediaan per kamera, siap cetak/PDF dan CSV.
+- **Kelola kamera** dari dashboard (tambah, ubah, urutkan, hapus) dengan password admin.
 - Auto-reconnect, termasuk saat gambar beku atau go2rtc restart.
 - Pintasan keyboard: tekan `?` di dashboard.
 - Login dashboard wajib; kredensial kamera tidak pernah sampai ke browser.
@@ -158,11 +161,49 @@ Field per kamera:
 | `rtspPort`  | Default `554`.                                                    |
 | `mainPath`  | Default `/Streaming/Channels/101` (stream utama).                 |
 | `subPath`   | Default `/Streaming/Channels/102` (sub-stream untuk grid).        |
+| `nvrChannel` | Opsional, nomor channel kamera di NVR. Kosong = dicocokkan lewat IP. |
 | `enabled`   | `false` untuk menyembunyikan kamera tanpa menghapusnya.           |
 | `username`/`password` | Opsional, hanya bila kamera ini kredensialnya berbeda dari `CAMERA_USERNAME`/`CAMERA_PASSWORD` di `.env`. |
 
 Setelah mengubah file ini: `docker compose restart backend`
 (backend mendaftarkan ulang stream ke go2rtc saat start).
+
+### Mengubah kamera lewat dashboard
+
+Isi `ADMIN_PASSWORD` di `.env` (berbeda dari `DASHBOARD_PASSWORD`), lalu buka
+menu **Kelola kamera**. Password terpisah ini penting: orang yang bisa mengganti
+IP kamera bisa mengarahkan kredensial kamera ke perangkat miliknya.
+
+Sejak perubahan pertama disimpan, daftar kamera dibaca dari volume
+`backend_data` (`/data/cameras.json`) dan **`config/cameras.json` tidak dipakai
+lagi**. Untuk kembali ke file itu:
+
+```bash
+docker compose exec backend rm /data/cameras.json
+docker compose restart backend
+```
+
+### Rekaman dari NVR
+
+Isi `NVR_HOST`, `NVR_USERNAME`, dan `NVR_PASSWORD` di `.env`, lalu
+`docker compose up -d`. Tombol **Rekaman** muncul di tampilan satu kamera.
+
+- Pakai akun NVR khusus dengan izin *Remote Playback*, bukan admin.
+- NVR harus mengizinkan ISAPI dengan autentikasi Digest (port HTTP, bawaan 80)
+  dan RTSP (bawaan 554).
+- Channel dicocokkan lewat IP kamera di NVR. Bila kamera dicolok ke port PoE NVR,
+  IP-nya berbeda; isi nomor channel di Kelola kamera.
+- Waktu mengikuti jam NVR. Pastikan jam NVR benar.
+- Setelah NVR menolak login, backend berhenti mencoba selama 5 menit agar akun
+  tidak terkunci. Restart backend setelah memperbaiki password.
+- Rekaman H.265 hanya tampil di browser yang mendukungnya, sama seperti siaran
+  langsung.
+
+### Laporan bulanan
+
+Pencatatan dimulai sejak versi ini dipasang; bulan sebelumnya kosong. Data
+disimpan 400 hari. Waktu saat server mati ditandai "tidak terpantau" dan tidak
+memengaruhi persentase. Batas hari mengikuti `TZ` (bawaan `Asia/Jakarta`).
 
 Kamera dinyatakan offline setelah dua probe gagal berturut-turut (sekitar
 2 × `PROBE_INTERVAL_MS`). Riwayat gangguan (1000 kejadian terakhir) tersimpan
@@ -278,9 +319,8 @@ IP lain), sertifikat juga akan ditolak karena nama tidak cocok.
 
 - Foto dan rekaman dibuat di browser dan masuk ke folder unduhan perangkat
   pengguna, bukan ke server. Ini bukan pengganti NVR.
-- Aplikasi ini hanya **live view**. Playback rekaman, PTZ, dan event/alarm
-  tidak termasuk; itu membutuhkan ISAPI/playback stream dan bisa menjadi
-  tahap berikutnya.
+- Aplikasi ini untuk **live view** dan memutar rekaman yang sudah ada di NVR. PTZ dan
+  event/alarm tidak termasuk.
 - Satu akun dashboard bersama (bukan multi-user). Untuk kebutuhan multi-user
   dan audit, tambahkan manajemen pengguna di backend.
 - Tanpa TURN server: browser dan server harus berada di LAN yang sama (atau

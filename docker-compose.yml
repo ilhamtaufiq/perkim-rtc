@@ -44,6 +44,14 @@ services:
       CAMERA_PASSWORD: ${CAMERA_PASSWORD:-}
       PROBE_INTERVAL_MS: ${PROBE_INTERVAL_MS:-15000}
       DATA_DIR: "/data"
+      # Zona waktu untuk batas hari pada laporan.
+      TZ: ${TZ:-Asia/Jakarta}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      NVR_HOST: ${NVR_HOST:-}
+      NVR_HTTP_PORT: ${NVR_HTTP_PORT:-80}
+      NVR_RTSP_PORT: ${NVR_RTSP_PORT:-554}
+      NVR_USERNAME: ${NVR_USERNAME:-}
+      NVR_PASSWORD: ${NVR_PASSWORD:-}
     volumes:
       - ./config:/config:ro
       - backend_data:/data

@@ -11,8 +11,11 @@ import {
 import { ActivityPanel } from "./components/ActivityPanel";
 import { CameraTile } from "./components/CameraTile";
 import { FocusView } from "./components/FocusView";
-import { Icon } from "./components/Icon";
+import { Icon, type IconName } from "./components/Icon";
 import { LoginForm } from "./components/LoginForm";
+import { ManageView } from "./components/ManageView";
+import { PlaybackView, type PlaybackPosition } from "./components/PlaybackView";
+import { ReportView } from "./components/ReportView";
 import { Sidebar, type StatusFilter } from "./components/Sidebar";
 import { gridShape, LAYOUTS, tilesPerPage, type Layout } from "./lib/layout";
 import { playAlert } from "./lib/capture";
@@ -36,30 +39,59 @@ const SHORTCUTS = [
   ["+ − 0", "Zoom (satu kamera)"],
 ];
 
-const cameraIdFromHash = () => /^#\/kamera\/([a-z0-9-]+)$/.exec(location.hash)?.[1] ?? null;
+type View = "wall" | "camera" | "playback" | "report" | "manage";
+interface Route {
+  view: View;
+  cameraId: string | null;
+}
+
+/** Halaman aktif disimpan di hash URL agar tombol Back dan tautan bekerja. */
+function readRoute(): Route {
+  const [, page, id] = /^#\/(kamera|rekaman|laporan|kelola)(?:\/([a-z0-9-]+))?$/.exec(location.hash) ?? [];
+  if (page === "kamera" && id) return { view: "camera", cameraId: id };
+  if (page === "rekaman" && id) return { view: "playback", cameraId: id };
+  if (page === "laporan") return { view: "report", cameraId: null };
+  if (page === "kelola") return { view: "manage", cameraId: null };
+  return { view: "wall", cameraId: null };
+}
+const go = (path: string) => {
+  location.hash = `#/${path}`;
+};
 const isBoolean = (v: unknown) => typeof v === "boolean";
 
 export default function App() {
   const [username, setUsername] = useState<string | null>(null);
+  const [playback, setPlayback] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
 
   useEffect(() => {
+    // Dimuat ulang setelah login untuk mengetahui fitur yang aktif di server.
     fetchMe()
-      .then((me) => setUsername(me.username))
+      .then((me) => {
+        setUsername(me.username);
+        setPlayback(me.playback);
+      })
       .catch(() => setUsername(null))
       .finally(() => setAuthChecked(true));
-  }, []);
+  }, [username]);
 
   if (!authChecked) return <div className="loading">Memuat…</div>;
   if (!username) return <LoginForm onLoggedIn={setUsername} />;
-  return <Dashboard username={username} onSignedOut={() => setUsername(null)} />;
+  return <Dashboard username={username} playback={playback} onSignedOut={() => setUsername(null)} />;
 }
 
-function Dashboard({ username, onSignedOut }: { username: string; onSignedOut: () => void }) {
+interface DashboardProps {
+  username: string;
+  /** true bila NVR sudah diatur di server. */
+  playback: boolean;
+  onSignedOut: () => void;
+}
+
+function Dashboard({ username, playback, onSignedOut }: DashboardProps) {
   const [cameras, setCameras] = useState<Camera[] | null>(null);
   const [events, setEvents] = useState<CameraEvent[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [focusedId, setFocusedId] = useState(cameraIdFromHash);
+  const [route, setRoute] = useState(readRoute);
   const [page, setPage] = useState(0);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<StatusFilter>("all");
@@ -175,23 +207,34 @@ function Dashboard({ username, onSignedOut }: { username: string; onSignedOut: (
   const pageCount = Math.max(1, Math.ceil(ordered.length / perPage));
   const safePage = Math.min(page, pageCount - 1);
   const shown = ordered.slice(safePage * perPage, (safePage + 1) * perPage);
-  const focused = all.find((c) => c.id === focusedId) ?? null;
+  const selected = all.find((c) => c.id === route.cameraId) ?? null;
+  const focused = route.view === "camera" ? selected : null;
+  // Tautan ke kamera yang sudah dihapus jatuh kembali ke grid.
+  const view: View = route.cameraId && !selected ? "wall" : route.view;
   const online = all.filter(matches.online).length;
   const offline = all.filter(matches.offline).length;
   // Nomor event mulai lagi dari 1 bila riwayat di server dihapus.
   const seen = seenEventId > (events[0]?.id ?? 0) ? 0 : seenEventId;
   const unread = events.filter((e) => e.type === "offline" && e.id > seen).length;
 
-  // --- Navigasi: kamera fokus tersimpan di URL agar tombol Back dan tautan bekerja ---
   useEffect(() => {
-    const onHash = () => setFocusedId(cameraIdFromHash());
+    const onHash = () => {
+      setRoute(readRoute());
+      setListOpen(false);
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
   const openCamera = useCallback((id: string | null) => {
-    location.hash = id ? `#/kamera/${id}` : "#/";
+    go(id ? `kamera/${id}` : "");
     setListOpen(false);
   }, []);
+  // Tanggal dan jam rekaman dipertahankan saat berpindah kamera.
+  const playbackPosition = useRef<PlaybackPosition | null>(null);
+  const selectCamera = (id: string) => {
+    if (view === "playback") go(`rekaman/${id}`);
+    else openCamera(id);
+  };
 
   const step = (direction: 1 | -1, skipOffline = false) => {
     if (focused) {
@@ -219,10 +262,10 @@ function Dashboard({ username, onSignedOut }: { username: string; onSignedOut: (
   const stepRef = useRef(step);
   stepRef.current = step;
   useEffect(() => {
-    if (!patrol || recording) return;
+    if (!patrol || recording || (view !== "wall" && view !== "camera")) return;
     const timer = window.setInterval(() => stepRef.current(1, true), patrolSeconds * 1000);
     return () => window.clearInterval(timer);
-  }, [patrol, recording, patrolSeconds, focusedId, page]);
+  }, [patrol, recording, patrolSeconds, route, page, view]);
   const leaveFocus = () => {
     setPatrol(false);
     openCamera(null);
@@ -251,8 +294,18 @@ function Dashboard({ username, onSignedOut }: { username: string; onSignedOut: (
   const onKeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
   onKeyRef.current = (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if ((event.target as HTMLElement).closest("input, select, dialog")) {
+    if ((event.target as HTMLElement).closest("input, select, textarea, dialog")) {
       if (event.key === "Escape") (event.target as HTMLElement).blur();
+      return;
+    }
+    if (view !== "wall" && view !== "camera") {
+      if (event.key === "?") helpRef.current?.showModal();
+      else if (event.key === "Escape") {
+        if (wall) toggleWall();
+        else if (activityOpen) setActivityOpen(false);
+        else if (view === "playback" && selected) openCamera(selected.id);
+        else go("");
+      }
       return;
     }
     const preset = LAYOUTS[Number(event.key) - 1];
@@ -279,7 +332,7 @@ function Dashboard({ username, onSignedOut }: { username: string; onSignedOut: (
     return () => window.removeEventListener("keydown", listener);
   }, []);
 
-  const gridActive = useKeepAlive(!focused, GRID_KEEPALIVE_MS);
+  const gridActive = useKeepAlive(view === "wall", GRID_KEEPALIVE_MS);
   const { ref: gridRef, width, height } = useSize();
   const shape = gridShape(layout, shown.length, width, height);
 
@@ -295,13 +348,17 @@ function Dashboard({ username, onSignedOut }: { username: string; onSignedOut: (
         >
           <Icon name="menu" />
         </button>
-        <h1>Live View CCTV</h1>
+        <h1>
+          <a href="#/">Live View CCTV</a>
+        </h1>
         {cameras && (
           <p className="summary" data-bad={offline > 0}>
             {offline > 0 ? `${offline} kamera offline` : `${online} dari ${all.length} online`}
           </p>
         )}
         <Clock />
+        <NavButton icon="report" label="Laporan" active={view === "report"} path="laporan" />
+        <NavButton icon="settings" label="Kelola kamera" active={view === "manage"} path="kelola" />
         <button
           type="button"
           aria-label={`Riwayat gangguan${unread ? `, ${unread} baru` : ""}`}
@@ -342,14 +399,14 @@ function Dashboard({ username, onSignedOut }: { username: string; onSignedOut: (
           query={query}
           status={status}
           group={group}
-          focusedId={focusedId}
+          focusedId={route.cameraId}
           pins={pins}
           open={listOpen}
           searchRef={searchRef}
           onQuery={setQuery}
           onStatus={setStatus}
           onGroup={setGroup}
-          onSelect={openCamera}
+          onSelect={selectCamera}
         />
         {listOpen && <div className="scrim" onClick={() => setListOpen(false)} />}
 
@@ -359,7 +416,7 @@ function Dashboard({ username, onSignedOut }: { username: string; onSignedOut: (
               {loadError}
             </div>
           )}
-          <div className="wall" data-behind={focused !== null}>
+          <div className="wall" data-behind={view !== "wall"}>
             <div className="toolbar">
               <div className="segmented" role="group" aria-label="Tata letak">
                 {LAYOUTS.map((item) => (
@@ -452,6 +509,14 @@ function Dashboard({ username, onSignedOut }: { username: string; onSignedOut: (
                 camera={focused}
                 pinned={pins.includes(focused.id)}
                 onTogglePin={() => togglePin(focused.id)}
+                onRecordings={
+                  playback
+                    ? () => {
+                        setPatrol(false);
+                        go(`rekaman/${focused.id}`);
+                      }
+                    : null
+                }
                 onBack={leaveFocus}
                 onStep={step}
                 onNotice={onNotice}
@@ -469,6 +534,19 @@ function Dashboard({ username, onSignedOut }: { username: string; onSignedOut: (
                 </div>
               )}
             </>
+          )}
+          {view === "playback" && selected && (
+            <PlaybackView
+              key={selected.id}
+              camera={selected}
+              positionRef={playbackPosition}
+              onLive={() => openCamera(selected.id)}
+              onNotice={onNotice}
+            />
+          )}
+          {view === "report" && <ReportView />}
+          {view === "manage" && (
+            <ManageView groups={groups} onNotice={onNotice} onChanged={() => void refresh()} />
           )}
         </main>
 
@@ -513,6 +591,21 @@ function Dashboard({ username, onSignedOut }: { username: string; onSignedOut: (
         </form>
       </dialog>
     </div>
+  );
+}
+
+function NavButton(props: { icon: IconName; label: string; active: boolean; path: string }) {
+  return (
+    <button
+      type="button"
+      className="nav"
+      aria-label={props.label}
+      aria-current={props.active ? "page" : undefined}
+      onClick={() => go(props.active ? "" : props.path)}
+    >
+      <Icon name={props.icon} />
+      <span className="only-wide">{props.label}</span>
+    </button>
   );
 }
 

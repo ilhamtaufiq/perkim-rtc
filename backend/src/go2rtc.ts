@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import {
   buildRtspUrl,
+  configSecrets,
   redactSecrets,
   streamName,
   type AppConfig,
@@ -27,6 +29,10 @@ function classifyFailure(body: string): SignalingError["reason"] {
 export interface Go2rtcClient {
   /** Daftarkan stream sub+main semua kamera aktif. Mengembalikan jumlah stream terdaftar. */
   registerAllCameras(): Promise<number>;
+  /** Samakan stream satu kamera dengan inventaris (setelah ditambah/diubah/dihapus). */
+  syncCamera(id: string, camera: CameraConfig | undefined): Promise<void>;
+  /** Putar URL RTSP sekali pakai (rekaman NVR). */
+  exchangeOnce(rtspUrl: string, offerSdp: string): Promise<string>;
   /** Teruskan SDP offer dari browser ke go2rtc, kembalikan SDP answer. */
   exchangeSdp(camera: CameraConfig, kind: "sub" | "main", offerSdp: string): Promise<string>;
 }
@@ -36,22 +42,58 @@ export function createGo2rtcClient(
   fetchFn: FetchFn = fetch,
   log: (message: string) => void = () => {},
 ): Go2rtcClient {
-  const secrets = [
-    config.cameraPassword,
-    ...config.cameras.map((c) => c.password ?? ""),
-  ].filter(Boolean);
-
-  async function registerStream(camera: CameraConfig, kind: "sub" | "main"): Promise<void> {
-    const name = streamName(camera, kind);
-    const rtspUrl = buildRtspUrl(camera, kind, config.cameraUsername, config.cameraPassword);
+  async function putStream(name: string, rtspUrl: string): Promise<void> {
     const url =
       `${config.go2rtcUrl}/api/streams` +
       `?name=${encodeURIComponent(name)}&src=${encodeURIComponent(rtspUrl)}`;
-    const response = await fetchFn(url, { method: "PUT" });
+    const response = await fetchFn(url, { method: "PUT", signal: AbortSignal.timeout(10_000) });
+    await response.body?.cancel();
     if (!response.ok) {
       // Jangan sertakan URL (mengandung kredensial) di pesan error.
       throw new Error(`go2rtc menolak registrasi stream ${name} (HTTP ${response.status})`);
     }
+  }
+
+  async function deleteStream(name: string): Promise<void> {
+    const response = await fetchFn(
+      `${config.go2rtcUrl}/api/streams?src=${encodeURIComponent(name)}`,
+      { method: "DELETE", signal: AbortSignal.timeout(10_000) },
+    );
+    await response.body?.cancel();
+  }
+
+  const registerStream = (camera: CameraConfig, kind: "sub" | "main"): Promise<void> =>
+    putStream(
+      streamName(camera, kind),
+      buildRtspUrl(camera, kind, config.cameraUsername, config.cameraPassword),
+    );
+
+  async function postOffer(name: string, offerSdp: string): Promise<Response> {
+    try {
+      return await fetchFn(`${config.go2rtcUrl}/api/webrtc?src=${encodeURIComponent(name)}`, {
+        method: "POST",
+        headers: { "content-type": "application/sdp" },
+        body: offerSdp,
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new SignalingError(
+        redactSecrets(`go2rtc tidak terjangkau: ${message}`, configSecrets(config)),
+        "gateway",
+      );
+    }
+  }
+
+  async function readAnswer(name: string, response: Response): Promise<string> {
+    const answer = await response.text();
+    if (response.ok) return answer;
+    // Isi respons hanya diklasifikasi, tidak disalin: bisa memuat URL RTSP.
+    const reason = classifyFailure(answer);
+    throw new SignalingError(
+      `go2rtc gagal membuat sesi WebRTC untuk ${name} (HTTP ${response.status}, ${reason})`,
+      reason,
+    );
   }
 
   return {
@@ -70,41 +112,37 @@ export function createGo2rtcClient(
 
     async exchangeSdp(camera, kind, offerSdp) {
       const name = streamName(camera, kind);
-      const post = async (): Promise<Response> => {
-        try {
-          return await fetchFn(`${config.go2rtcUrl}/api/webrtc?src=${encodeURIComponent(name)}`, {
-            method: "POST",
-            headers: { "content-type": "application/sdp" },
-            body: offerSdp,
-            signal: AbortSignal.timeout(10_000),
-          });
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          throw new SignalingError(
-            redactSecrets(`go2rtc tidak terjangkau: ${message}`, secrets),
-            "gateway",
-          );
-        }
-      };
-
-      let response = await post();
+      let response = await postOffer(name, offerSdp);
       if (response.status === 404) {
         // go2rtc restart dan melupakan stream dinamis: daftarkan ulang lalu coba sekali lagi.
         await response.body?.cancel();
         log(`go2rtc: stream ${name} tidak dikenal, mendaftarkan ulang`);
         await registerStream(camera, kind);
-        response = await post();
+        response = await postOffer(name, offerSdp);
       }
-      const answer = await response.text();
-      if (!response.ok) {
-        // Isi respons hanya diklasifikasi, tidak disalin: bisa memuat URL RTSP.
-        const reason = classifyFailure(answer);
-        throw new SignalingError(
-          `go2rtc gagal membuat sesi WebRTC untuk ${name} (HTTP ${response.status}, ${reason})`,
-          reason,
-        );
+      return readAnswer(name, response);
+    },
+
+    async syncCamera(id, camera) {
+      for (const kind of ["sub", "main"] as const) {
+        if (camera?.enabled) await registerStream(camera, kind);
+        else await deleteStream(`${id}-${kind}`);
       }
-      return answer;
+    },
+
+    async exchangeOnce(rtspUrl, offerSdp) {
+      const name = `playback-${randomUUID()}`;
+      try {
+        await putStream(name, rtspUrl);
+      } catch {
+        throw new SignalingError("go2rtc gagal menyiapkan rekaman", "gateway");
+      }
+      try {
+        return await readAnswer("rekaman", await postOffer(name, offerSdp));
+      } finally {
+        // Sesi yang sudah tersambung tetap berjalan; hanya namanya yang dilepas.
+        void deleteStream(name).catch(() => undefined);
+      }
     },
   };
 }

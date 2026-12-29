@@ -65,3 +65,20 @@ test("file riwayat rusak tidak menghentikan backend", () => {
   writeFileSync(file, "{rusak");
   assert.deepEqual(new EventLog(file).list(10), []);
 });
+
+test("ketersediaan dihitung dari jarak antar-probe", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 0, 2, 12) });
+  const { state, monitor } = makeMonitor(new EventLog());
+  await monitor.probeAll();
+  const step = async (online: boolean) => {
+    state.online = online;
+    t.mock.timers.tick(1000);
+    await monitor.probeAll();
+  };
+  await step(true);
+  await step(false); // belum dianggap offline
+  await step(false);
+  await step(false);
+  const [row] = monitor.uptime.report("2026-01", cameras).cameras;
+  assert.deepEqual([row.onlineSeconds, row.offlineSeconds, row.outages], [2, 2, 1]);
+});

@@ -1,6 +1,7 @@
 import { connect } from "node:net";
 import type { CameraConfig } from "./config.js";
 import { EventLog } from "./events.js";
+import { UptimeLog } from "./uptime.js";
 
 export type CameraStatus = "online" | "offline" | "unknown";
 
@@ -54,6 +55,7 @@ export function tcpProbe(
 export class StatusMonitor {
   private readonly statuses = new Map<string, CameraStatusInfo>();
   private readonly failures = new Map<string, number>();
+  private readonly probedAt = new Map<string, number>();
   private timer: NodeJS.Timeout | null = null;
   private probing = false;
 
@@ -63,15 +65,32 @@ export class StatusMonitor {
     private readonly timeoutMs: number,
     private readonly probeFn: typeof tcpProbe = tcpProbe,
     readonly events: EventLog = new EventLog(),
+    readonly uptime: UptimeLog = new UptimeLog(),
   ) {}
 
   get(cameraId: string): CameraStatusInfo {
     return this.statuses.get(cameraId) ?? UNKNOWN;
   }
 
+  /** Lupakan status kamera yang alamatnya berubah atau dihapus. */
+  reset(cameraId: string): void {
+    this.statuses.delete(cameraId);
+    this.failures.delete(cameraId);
+    this.probedAt.delete(cameraId);
+  }
+
   private record(cameraId: string, online: boolean, latencyMs: number | null): void {
     const now = new Date();
     const previous = this.get(cameraId);
+    // Waktu sejak probe sebelumnya. Dibatasi agar host yang sempat suspend tidak
+    // terhitung sebagai waktu terpantau.
+    const elapsedMs = Math.min(
+      now.getTime() - (this.probedAt.get(cameraId) ?? now.getTime()),
+      3 * this.intervalMs + this.timeoutMs,
+    );
+    this.probedAt.set(cameraId, now.getTime());
+    const tally = (isOnline: boolean, newOutage = false) =>
+      this.uptime.add(cameraId, isOnline, Math.max(0, elapsedMs) / 1000, newOutage, now);
     const failures = online ? 0 : (this.failures.get(cameraId) ?? 0) + 1;
     this.failures.set(cameraId, failures);
 
@@ -79,11 +98,13 @@ export class StatusMonitor {
     // gangguan: tahan status sebelumnya sampai gagal berulang.
     if (previous.status !== "offline" && !online && failures < FAILURES_BEFORE_OFFLINE) {
       this.statuses.set(cameraId, { ...previous, checkedAt: now.toISOString() });
+      if (previous.status === "online") tally(true);
       return;
     }
 
     const status = online ? "online" : "offline";
     let since = previous.since;
+    let newOutage = false;
     if (previous.status !== status) {
       since = now.toISOString();
       const last = this.events.last(cameraId);
@@ -93,8 +114,10 @@ export class StatusMonitor {
       } else if (!online || last) {
         // Kamera yang online sejak pertama kali dipantau bukan sebuah kejadian.
         this.events.add(cameraId, status, now);
+        newOutage = !online;
       }
     }
+    tally(online, newOutage);
     this.statuses.set(cameraId, { status, checkedAt: now.toISOString(), latencyMs, since });
   }
 
@@ -107,10 +130,15 @@ export class StatusMonitor {
         this.cameras
           .filter((camera) => camera.enabled)
           .map(async (camera) => {
-            const result = await this.probeFn(camera.ip, camera.rtspPort, this.timeoutMs);
+            const { ip, rtspPort } = camera;
+            const result = await this.probeFn(ip, rtspPort, this.timeoutMs);
+            // Kamera bisa diubah/dihapus selagi probe berjalan; hasil lama dibuang.
+            const current = this.cameras.find((c) => c.id === camera.id);
+            if (!current?.enabled || current.ip !== ip || current.rtspPort !== rtspPort) return;
             this.record(camera.id, result.online, result.latencyMs);
           }),
       );
+      this.uptime.flushIfDue();
     } finally {
       this.probing = false;
     }
@@ -125,5 +153,6 @@ export class StatusMonitor {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.uptime.flush();
   }
 }

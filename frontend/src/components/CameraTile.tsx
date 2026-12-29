@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Camera } from "../api";
+import { exchangeSdp, type Camera } from "../api";
 import { useWebRtcStream } from "../hooks/useWebRtcStream";
 import { saveSnapshot } from "../lib/capture";
 import { formatBitrate } from "../lib/format";
@@ -36,8 +36,8 @@ export function CameraTile(props: Props) {
   }, []);
 
   const { state, error, stats, reconnectNow } = useWebRtcStream({
-    cameraId: camera.id,
-    stream,
+    sourceKey: `${camera.id}/${stream}/${camera.revision}`,
+    exchange: (sdp) => exchangeSdp(camera.id, stream, sdp),
     active: visible && active,
     reachable: camera.status === "online",
     videoRef,

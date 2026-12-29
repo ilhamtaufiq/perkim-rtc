@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 export const SESSION_COOKIE = "liveview_session";
+export const ADMIN_COOKIE = "liveview_admin";
 
 function sha256(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
@@ -70,9 +71,13 @@ export function parseCookies(header: string | undefined): Record<string, string>
   return cookies;
 }
 
-export function sessionCookieHeader(token: string, ttlSeconds: number): string {
+export function sessionCookieHeader(
+  token: string,
+  ttlSeconds: number,
+  name = SESSION_COOKIE,
+): string {
   return [
-    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    `${name}=${encodeURIComponent(token)}`,
     "Path=/",
     "HttpOnly",
     "Secure",
@@ -81,6 +86,6 @@ export function sessionCookieHeader(token: string, ttlSeconds: number): string {
   ].join("; ");
 }
 
-export function clearSessionCookieHeader(): string {
-  return `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
+export function clearSessionCookieHeader(name = SESSION_COOKIE): string {
+  return `${name}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
 }

@@ -11,7 +11,11 @@ export function useRecorder(
   videoRef: React.RefObject<HTMLVideoElement | null>,
   camera: Camera,
   live: boolean,
+  /** Waktu gambar yang sedang tampil, untuk nama file. */
+  now: () => Date = () => new Date(),
 ) {
+  const nowRef = useRef(now);
+  nowRef.current = now;
   const recorderRef = useRef<MediaRecorder | null>(null);
   const [seconds, setSeconds] = useState<number | null>(null);
 
@@ -32,7 +36,7 @@ export function useRecorder(
     const tracks = source.getTracks().filter((track) => track.kind === "video" || !track.muted);
     const recorder = new MediaRecorder(new MediaStream(tracks), { mimeType });
     const chunks: Blob[] = [];
-    const name = captureName(camera);
+    const name = captureName(camera, nowRef.current());
     recorder.ondataavailable = (event) => {
       if (event.data.size > 0) chunks.push(event.data);
     };

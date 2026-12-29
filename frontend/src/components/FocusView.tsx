@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Camera } from "../api";
+import { exchangeSdp, type Camera } from "../api";
 import { useRecorder } from "../hooks/useRecorder";
 import { useWebRtcStream } from "../hooks/useWebRtcStream";
 import { useZoom } from "../hooks/useZoom";
@@ -12,6 +12,8 @@ interface Props {
   camera: Camera;
   pinned: boolean;
   onTogglePin: () => void;
+  /** null = NVR belum diatur di server. */
+  onRecordings: (() => void) | null;
   onBack: () => void;
   onStep: (direction: 1 | -1) => void;
   onNotice: (message: string) => void;
@@ -22,14 +24,14 @@ interface Props {
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
 export function FocusView(props: Props) {
-  const { camera, pinned, onTogglePin, onBack, onStep, onNotice, onRecordingChange } = props;
+  const { camera, pinned, onTogglePin, onRecordings, onBack, onStep, onNotice, onRecordingChange } = props;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [stream, setStream] = useState<"main" | "sub">("main");
   const [muted, setMuted] = useState(true);
   const { stageRef, zoom, transform, zoomBy, reset } = useZoom();
   const { state, error, stats, reconnectNow } = useWebRtcStream({
-    cameraId: camera.id,
-    stream,
+    sourceKey: `${camera.id}/${stream}/${camera.revision}`,
+    exchange: (sdp) => exchangeSdp(camera.id, stream, sdp),
     active: true,
     reachable: camera.status === "online",
     videoRef,
@@ -102,6 +104,12 @@ export function FocusView(props: Props) {
           <h2>{camera.name}</h2>
           <span>{[camera.group, camera.ip].filter(Boolean).join(" · ")}</span>
         </div>
+        {onRecordings && (
+          <button type="button" onClick={onRecordings}>
+            <Icon name="history" />
+            Rekaman
+          </button>
+        )}
         <button type="button" aria-pressed={pinned} onClick={onTogglePin}>
           <Icon name="pin" />
           {pinned ? "Disematkan" : "Sematkan"}
