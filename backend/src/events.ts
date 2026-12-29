@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { writeJsonAtomic } from "./files.js";
 
 /** Satu perubahan status kamera. */
 export interface CameraEvent {
@@ -82,11 +82,7 @@ export class EventLog {
   private persist(): void {
     if (!this.filePath) return;
     try {
-      mkdirSync(dirname(this.filePath), { recursive: true });
-      // Tulis ke file sementara lalu rename, agar file tidak rusak bila mati mendadak.
-      const temp = `${this.filePath}.tmp`;
-      writeFileSync(temp, JSON.stringify(this.events));
-      renameSync(temp, this.filePath);
+      writeJsonAtomic(this.filePath, this.events);
       this.writeFailed = false;
     } catch (error) {
       if (!this.writeFailed) {

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { exchangeSdp } from "../api";
 
 export type StreamState = "idle" | "connecting" | "live" | "reconnecting" | "error";
 
@@ -20,8 +19,11 @@ const EMPTY_STATS: StreamStats = {
 };
 
 interface Options {
-  cameraId: string;
-  stream: "sub" | "main";
+  /** Identitas sumber video; koneksi dibuat ulang saat nilainya berubah. */
+  sourceKey: string;
+  exchange: (offerSdp: string) => Promise<string>;
+  /** false = berhenti dengan state "error" saat gagal (rekaman tidak bisa diulang dari tengah). */
+  retry?: boolean;
   /** Stream hanya dijalankan bila true (lazy-load via IntersectionObserver). */
   active: boolean;
   /** Hasil probe backend; saat berubah menjadi true, sambung ulang tanpa menunggu backoff. */
@@ -43,7 +45,10 @@ const DISCONNECT_GRACE_MS = 4_000;
  * Auto-reconnect dengan exponential backoff bila koneksi putus/gagal.
  * Tanpa TURN: dashboard dan server berada di LAN yang sama.
  */
-export function useWebRtcStream({ cameraId, stream, active, reachable, videoRef }: Options) {
+export function useWebRtcStream(options: Options) {
+  const { sourceKey, exchange, retry = true, active, reachable, videoRef } = options;
+  const exchangeRef = useRef(exchange);
+  exchangeRef.current = exchange;
   const [state, setState] = useState<StreamState>("idle");
   const [error, setError] = useState<string | null>(null);
   const [stats, setStats] = useState<StreamStats>(EMPTY_STATS);
@@ -98,6 +103,11 @@ export function useWebRtcStream({ cameraId, stream, active, reachable, videoRef 
       window.clearInterval(statsTimer);
       pc?.close();
       setStats(EMPTY_STATS);
+      if (!retry) {
+        setState("error");
+        setError(message);
+        return;
+      }
       attemptRef.current += 1;
       const delay = Math.min(1000 * 2 ** (attemptRef.current - 1), MAX_BACKOFF_MS);
       setState("reconnecting");
@@ -192,7 +202,7 @@ export function useWebRtcStream({ cameraId, stream, active, reachable, videoRef 
         await waitForIceGathering(pc);
         if (cancelled || !pc.localDescription) return;
 
-        const answerSdp = await exchangeSdp(cameraId, stream, pc.localDescription.sdp);
+        const answerSdp = await exchangeRef.current(pc.localDescription.sdp);
         if (cancelled) return;
         await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
         statsTimer = window.setInterval(() => void collectStats(), STATS_INTERVAL_MS);
@@ -215,7 +225,7 @@ export function useWebRtcStream({ cameraId, stream, active, reachable, videoRef 
     };
     // generation memicu reconnect manual/otomatis
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cameraId, stream, active, generation]);
+  }, [sourceKey, active, generation]);
 
   return { state, error, stats, reconnectNow };
 }

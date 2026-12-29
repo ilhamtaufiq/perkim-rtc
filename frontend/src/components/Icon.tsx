@@ -18,6 +18,11 @@ const PATHS = {
   minus: "M5 12h14",
   search: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13M15.5 15.5L20 20",
   logout: "M14 4h5v16h-5M4 12h11M11 8l4 4-4 4",
+  history: "M4 12a8 8 0 1 0 2.5-5.8M4 4v4h4M12 8v4l3 2",
+  report: "M6 3h9l4 4v14H6zM9.5 17v-4M12.5 17v-7M15.5 17v-2",
+  settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
+  up: "M6 15l6-6 6 6",
+  down: "M6 9l6 6 6-6",
   help: "M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2M12 17.5v.5M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18",
 } as const;
 

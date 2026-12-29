@@ -1,4 +1,4 @@
-import type { Camera, CameraEvent } from "../api";
+import type { Camera, CameraEvent, Report } from "../api";
 import { formatFull } from "./format";
 
 export function downloadBlob(blob: Blob, filename: string): void {
@@ -21,9 +21,12 @@ export function captureName(camera: Camera, at = new Date()): string {
 }
 
 /** Simpan frame saat ini sebagai PNG, dengan nama kamera + waktu di bawah gambar. */
-export async function saveSnapshot(video: HTMLVideoElement | null, camera: Camera): Promise<void> {
+export async function saveSnapshot(
+  video: HTMLVideoElement | null,
+  camera: Camera,
+  at = new Date(),
+): Promise<void> {
   if (!video?.videoWidth) throw new Error("Belum ada gambar untuk disimpan.");
-  const at = new Date();
   const { videoWidth: width, videoHeight: height } = video;
   const strip = Math.max(22, Math.round(height * 0.05));
   const canvas = document.createElement("canvas");
@@ -42,12 +45,38 @@ export async function saveSnapshot(video: HTMLVideoElement | null, camera: Camer
   downloadBlob(blob, `${captureName(camera, at)}.png`);
 }
 
+const cell = (value: string) => {
+  // Cegah nama kamera dibaca sebagai rumus oleh Excel.
+  const safe = /^[=+\-@]/.test(value) ? `'${value}` : value;
+  return `"${safe.replaceAll('"', '""')}"`;
+};
+
+function downloadCsv(filename: string, lines: string[]): void {
+  downloadBlob(
+    new Blob([`\uFEFF${lines.join("\r\n")}\r\n`], { type: "text/csv;charset=utf-8" }),
+    filename,
+  );
+}
+
+export function exportReportCsv(report: Report): void {
+  downloadCsv(`ketersediaan-cctv-${report.month}.csv`, [
+    "Kamera;Lokasi;Ketersediaan (%);Gangguan;Offline (detik);Online (detik);Tidak terpantau (detik)",
+    ...report.cameras.map((c) => {
+      const monitored = c.onlineSeconds + c.offlineSeconds;
+      return [
+        cell(c.name),
+        cell(c.group ?? ""),
+        monitored ? ((c.onlineSeconds / monitored) * 100).toFixed(3).replace(".", ",") : "",
+        c.outages,
+        c.offlineSeconds,
+        c.onlineSeconds,
+        Math.max(0, report.elapsedSeconds - monitored),
+      ].join(";");
+    }),
+  ]);
+}
+
 export function exportEventsCsv(events: CameraEvent[]): void {
-  const cell = (value: string) => {
-    // Cegah nama kamera dibaca sebagai rumus oleh Excel.
-    const safe = /^[=+\-@]/.test(value) ? `'${value}` : value;
-    return `"${safe.replaceAll('"', '""')}"`;
-  };
   const rows = events.map((e) =>
     [
       cell(formatFull(new Date(e.at))),
@@ -56,8 +85,7 @@ export function exportEventsCsv(events: CameraEvent[]): void {
       e.downtimeSeconds ?? "",
     ].join(";"),
   );
-  const csv = `\uFEFFWaktu;Kamera;Kejadian;Lama gangguan (detik)\r\n${rows.join("\r\n")}\r\n`;
-  downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), "riwayat-gangguan-cctv.csv");
+  downloadCsv("riwayat-gangguan-cctv.csv", ["Waktu;Kamera;Kejadian;Lama gangguan (detik)", ...rows]);
 }
 
 /** Nada pendek dua kali untuk kamera yang baru offline. */
