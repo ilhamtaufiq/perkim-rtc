@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { exchangeSdp, type Camera } from "../api";
+import { exchangeSdp, type Camera, type SmartEvent } from "../api";
+import { smartLabel } from "./SmartPanel";
 import { useWebRtcStream } from "../hooks/useWebRtcStream";
 import { saveSnapshot } from "../lib/capture";
 import { formatBitrate } from "../lib/format";
@@ -12,13 +13,15 @@ interface Props {
   /** false = hentikan stream (grid tertutup mode fokus). */
   active: boolean;
   pinned: boolean;
+  /** Kejadian smart terakhir kamera ini, bila ada. */
+  smartEvent?: SmartEvent | null;
   onSelect: () => void;
   onTogglePin: () => void;
   onNotice: (message: string) => void;
 }
 
 export function CameraTile(props: Props) {
-  const { camera, stream, active, pinned, onSelect, onTogglePin, onNotice } = props;
+  const { camera, stream, active, pinned, smartEvent, onSelect, onTogglePin, onNotice } = props;
   const containerRef = useRef<HTMLElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [visible, setVisible] = useState(false);
@@ -56,6 +59,15 @@ export function CameraTile(props: Props) {
       <div className="tile-bar">
         <span className={`dot dot-${camera.status}`} />
         <span className="tile-name">{camera.name}</span>
+        {smartEvent && (
+          <span
+            className="tile-smart"
+            data-active={smartEvent.endedAt === null}
+            title={`Kejadian terakhir: ${smartLabel(smartEvent.label)} (${smartEvent.source === "frigate" ? "Frigate" : "ISAPI"})`}
+          >
+            {smartLabel(smartEvent.label)}
+          </span>
+        )}
         {state === "live" && stats.bitrateKbps !== null && (
           <span className="tile-stats">
             {stats.height ? `${stats.height}p · ` : ""}

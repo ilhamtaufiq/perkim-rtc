@@ -14,6 +14,7 @@ import { SignalingError, type Go2rtcClient } from "./go2rtc.js";
 import { InventoryError, type Inventory } from "./inventory.js";
 import { NvrError, WALL_TIME, type NvrClient } from "./nvr.js";
 import { StatusMonitor } from "./probe.js";
+import { SmartEventStore } from "./smart.js";
 import { localDay } from "./uptime.js";
 
 /** Pesan untuk operator; teks asli go2rtc tidak pernah diteruskan ke browser. */
@@ -39,6 +40,7 @@ export interface ServerDeps {
   monitor: StatusMonitor;
   inventory: Inventory;
   nvr: NvrClient | null;
+  smartEvents?: SmartEventStore;
   logger?: boolean;
 }
 
@@ -72,6 +74,7 @@ class RateLimiter {
 
 export function buildApp(deps: ServerDeps): FastifyInstance {
   const { config, go2rtc, monitor, inventory, nvr } = deps;
+  const smartEvents = deps.smartEvents ?? new SmartEventStore(null, config.smartEventsMax);
   const redact = (text: string) => redactSecrets(text, configSecrets(config));
 
   const app = Fastify({
@@ -161,7 +164,11 @@ export function buildApp(deps: ServerDeps): FastifyInstance {
   app.get("/api/me", async (req, reply) => {
     const user = currentUser(req);
     if (!user) return reply.code(401).send({ error: "Belum login." });
-    return { username: user, playback: nvr !== null };
+    return {
+      username: user,
+      playback: nvr !== null,
+      smart: { frigate: config.frigateMqtt !== null, isapi: config.smartIsapi },
+    };
   });
 
   // Daftar kamera + status. TIDAK PERNAH menyertakan username/password/URL RTSP.
@@ -201,6 +208,36 @@ export function buildApp(deps: ServerDeps): FastifyInstance {
         .filter((event) => names.has(event.cameraId))
         .slice(0, limit)
         .map((event) => ({ ...event, cameraName: names.get(event.cameraId) })),
+    };
+  });
+
+  // Kejadian smart detection (Frigate/ISAPI), terbaru lebih dulu.
+  app.get<{ Querystring: { limit?: string } }>("/api/smart-events", async (req, reply) => {
+    if (!(await requireAuth(req, reply))) return;
+    const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+      return reply.code(400).send({ error: "Parameter limit harus 1-1000." });
+    }
+    const names = new Map(config.cameras.filter((c) => c.enabled).map((c) => [c.id, c.name]));
+    return {
+      enabled: { frigate: config.frigateMqtt !== null, isapi: config.smartIsapi },
+      events: smartEvents
+        .list(1000)
+        .filter((event) => names.has(event.cameraId))
+        .slice(0, limit)
+        .map((event) => ({ ...event, cameraName: names.get(event.cameraId) })),
+    };
+  });
+
+  app.get("/api/smart-events/summary", async (req, reply) => {
+    if (!(await requireAuth(req, reply))) return;
+    const enabled = config.cameras.filter((c) => c.enabled);
+    const names = new Map(enabled.map((c) => [c.id, c.name]));
+    return {
+      enabled: { frigate: config.frigateMqtt !== null, isapi: config.smartIsapi },
+      cameras: smartEvents
+        .summary(enabled.map((c) => c.id))
+        .map((row) => ({ ...row, cameraName: names.get(row.cameraId) })),
     };
   });
 

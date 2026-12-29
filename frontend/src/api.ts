@@ -62,6 +62,23 @@ export interface CameraEvent {
   downtimeSeconds: number | null;
 }
 
+export interface SmartState {
+  frigate: boolean;
+  isapi: boolean;
+}
+
+export interface SmartEvent {
+  id: number;
+  cameraId: string;
+  cameraName: string;
+  source: "frigate" | "isapi";
+  label: string;
+  zones: string[];
+  score: number | null;
+  startedAt: string;
+  endedAt: string | null;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -102,6 +119,10 @@ export async function logout(): Promise<void> {
 export async function fetchCameras(): Promise<Camera[]> {
   const data = await requestJson<{ cameras: Camera[] }>("/api/cameras");
   return data.cameras;
+}
+
+export async function fetchSmartEvents(): Promise<{ enabled: SmartState; events: SmartEvent[] }> {
+  return requestJson("/api/smart-events?limit=100");
 }
 
 export async function fetchEvents(): Promise<CameraEvent[]> {

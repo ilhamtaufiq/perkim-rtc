@@ -4,9 +4,12 @@ import {
   fetchCameras,
   fetchEvents,
   fetchMe,
+  fetchSmartEvents,
   logout,
   type Camera,
   type CameraEvent,
+  type SmartEvent,
+  type SmartState,
 } from "./api";
 import { ActivityPanel } from "./components/ActivityPanel";
 import { CameraTile } from "./components/CameraTile";
@@ -17,6 +20,7 @@ import { ManageView } from "./components/ManageView";
 import { PlaybackView, type PlaybackPosition } from "./components/PlaybackView";
 import { ReportView } from "./components/ReportView";
 import { Sidebar, type StatusFilter } from "./components/Sidebar";
+import { SmartPanel } from "./components/SmartPanel";
 import { gridShape, LAYOUTS, tilesPerPage, type Layout } from "./lib/layout";
 import { playAlert } from "./lib/capture";
 import { usePersistentState } from "./lib/usePersistentState";
@@ -90,6 +94,9 @@ interface DashboardProps {
 function Dashboard({ username, playback, onSignedOut }: DashboardProps) {
   const [cameras, setCameras] = useState<Camera[] | null>(null);
   const [events, setEvents] = useState<CameraEvent[]>([]);
+  const [smartEvents, setSmartEvents] = useState<SmartEvent[]>([]);
+  const [smartEnabled, setSmartEnabled] = useState<SmartState>({ frigate: false, isapi: false });
+  const [smartOpen, setSmartOpen] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [route, setRoute] = useState(readRoute);
   const [page, setPage] = useState(0);
@@ -135,9 +142,15 @@ function Dashboard({ username, playback, onSignedOut }: DashboardProps) {
   signedOutRef.current = onSignedOut;
   const refresh = useCallback(async () => {
     try {
-      const [nextCameras, nextEvents] = await Promise.all([fetchCameras(), fetchEvents()]);
+      const [nextCameras, nextEvents, nextSmart] = await Promise.all([
+        fetchCameras(),
+        fetchEvents(),
+        fetchSmartEvents(),
+      ]);
       setCameras(nextCameras);
       setEvents(nextEvents);
+      setSmartEvents(nextSmart.events);
+      setSmartEnabled(nextSmart.enabled);
       setLoadError(null);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) signedOutRef.current();
@@ -211,6 +224,13 @@ function Dashboard({ username, playback, onSignedOut }: DashboardProps) {
   const focused = route.view === "camera" ? selected : null;
   // Tautan ke kamera yang sudah dihapus jatuh kembali ke grid.
   const view: View = route.cameraId && !selected ? "wall" : route.view;
+  const latestSmart = useMemo(() => {
+    const map = new Map<string, SmartEvent>();
+    for (const event of smartEvents) {
+      if (!map.has(event.cameraId)) map.set(event.cameraId, event);
+    }
+    return map;
+  }, [smartEvents]);
   const online = all.filter(matches.online).length;
   const offline = all.filter(matches.offline).length;
   // Nomor event mulai lagi dari 1 bila riwayat di server dihapus.
@@ -361,11 +381,24 @@ function Dashboard({ username, playback, onSignedOut }: DashboardProps) {
         <NavButton icon="settings" label="Kelola kamera" active={view === "manage"} path="kelola" />
         <button
           type="button"
+          aria-label="Kejadian smart"
+          title="Kejadian smart"
+          aria-expanded={smartOpen}
+          onClick={() => {
+            setSmartOpen(!smartOpen);
+            setActivityOpen(false);
+          }}
+        >
+          <Icon name="spark" />
+        </button>
+        <button
+          type="button"
           aria-label={`Riwayat gangguan${unread ? `, ${unread} baru` : ""}`}
           title="Riwayat gangguan"
           aria-expanded={activityOpen}
           onClick={() => {
             setActivityOpen(!activityOpen);
+            setSmartOpen(false);
             setSeenEventId(events[0]?.id ?? 0);
           }}
         >
@@ -480,6 +513,7 @@ function Dashboard({ username, playback, onSignedOut }: DashboardProps) {
                   stream={layout === "1" ? "main" : "sub"}
                   active={gridActive}
                   pinned={pins.includes(camera.id)}
+                  smartEvent={latestSmart.get(camera.id) ?? null}
                   onSelect={() => openCamera(camera.id)}
                   onTogglePin={() => togglePin(camera.id)}
                   onNotice={onNotice}
@@ -550,6 +584,14 @@ function Dashboard({ username, playback, onSignedOut }: DashboardProps) {
           )}
         </main>
 
+        {smartOpen && (
+          <SmartPanel
+            events={smartEvents}
+            enabled={smartEnabled}
+            onSelect={openCamera}
+            onClose={() => setSmartOpen(false)}
+          />
+        )}
         {activityOpen && (
           <ActivityPanel
             events={events}

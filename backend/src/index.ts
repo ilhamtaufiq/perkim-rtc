@@ -5,6 +5,9 @@ import { Inventory } from "./inventory.js";
 import { NvrClient } from "./nvr.js";
 import { StatusMonitor, tcpProbe } from "./probe.js";
 import { buildApp } from "./server.js";
+import { SmartEventStore } from "./smart.js";
+import { FrigateIngestor } from "./frigate.js";
+import { IsapiManager } from "./isapi.js";
 import { UptimeLog } from "./uptime.js";
 
 async function main(): Promise<void> {
@@ -34,13 +37,41 @@ async function main(): Promise<void> {
     new EventLog(inDataDir("events.json"), 1000, (m) => console.warn(m)),
     new UptimeLog(inDataDir("uptime.json"), (m) => console.warn(m)),
   );
+  const smartEvents = new SmartEventStore(
+    inDataDir("smart-events.json"),
+    config.smartEventsMax,
+    (m) => console.warn(m),
+  );
   const app = buildApp({
     config,
     go2rtc,
     monitor,
     inventory: new Inventory(config.cameras, inDataDir("cameras.json")),
     nvr: config.nvr && new NvrClient(config.nvr),
+    smartEvents,
   });
+
+  // Ingest smart detection, keduanya opsional dan mati secara default.
+  const frigate = config.frigateMqtt
+    ? new FrigateIngestor(config.frigateMqtt, () => config.cameras, smartEvents, (m) =>
+        console.log(m),
+      )
+    : null;
+  frigate?.start();
+  const isapi = config.smartIsapi
+    ? new IsapiManager(() => config.cameras, smartEvents, {
+        httpPort: config.smartIsapiHttpPort,
+        username: config.cameraUsername,
+        password: config.cameraPassword,
+        log: (m) => console.log(m),
+      })
+    : null;
+  isapi?.start();
+  if (frigate || isapi) {
+    console.log(
+      `Smart detection aktif: ${[frigate && "Frigate MQTT", isapi && "ISAPI kamera"].filter(Boolean).join(", ")}`,
+    );
+  }
 
   monitor.start();
   // Registrasi stream tidak memblokir start server; retry di latar belakang.
@@ -61,6 +92,8 @@ async function main(): Promise<void> {
   const shutdown = async (signal: string) => {
     console.log(`Menerima ${signal}, menutup server...`);
     monitor.stop();
+    frigate?.stop();
+    isapi?.stop();
     await app.close();
     process.exit(0);
   };

@@ -33,6 +33,10 @@ function makeApp(nvrFetch?: typeof fetch) {
     dataDir: null,
     adminPassword: "password-admin-kuat",
     nvr: null,
+    frigateMqtt: null,
+    smartIsapi: false,
+    smartIsapiHttpPort: 80,
+    smartEventsMax: 1000,
     camerasManaged: false,
     cameras,
   };
@@ -259,5 +263,24 @@ test("rekaman: cari per tanggal, putar lewat URL NVR, input divalidasi", async (
     "rtsp://nvr:p%40ss-nvr@10.0.0.9:554/Streaming/tracks/701?starttime=20260102T083000Z&endtime=20260102T090000Z",
   ]);
   assert.equal((await play("2026-01-02T08:30:00#exec:id")).statusCode, 400);
+  await app.close();
+});
+
+test("endpoint kejadian smart wajib login dan kosong secara default", async () => {
+  const app = makeApp();
+  const anon = await app.inject({ method: "GET", url: "/api/smart-events" });
+  assert.equal(anon.statusCode, 401);
+  const cookie = await loginCookie(app);
+  const list = await app.inject({ method: "GET", url: "/api/smart-events", headers: { cookie } });
+  assert.equal(list.statusCode, 200);
+  assert.deepEqual(list.json().events, []);
+  assert.deepEqual(list.json().enabled, { frigate: false, isapi: false });
+  const summary = await app.inject({
+    method: "GET",
+    url: "/api/smart-events/summary",
+    headers: { cookie },
+  });
+  assert.equal(summary.statusCode, 200);
+  assert.equal(summary.json().cameras.length, 2);
   await app.close();
 });
